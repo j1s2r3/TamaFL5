@@ -1,21 +1,70 @@
-# TamaFL5
+# TamaFL5 v1.0
 
-**TamaFL5** is a Flipper Zero pocket pet that feeds on real radio signals around you: 2.4 GHz Wi-Fi, 5 GHz Wi-Fi, Bluetooth Low Energy (BLE) and GPS. It talks over UART to a **HoneyHoneyTeam Apex 5 V2** (ESP32-C5 running ESP32Marauder v1.21.1) plugged into the Flipper's GPIO header.
+**TamaFL5** is an original multi-radio pocket pet for the **Flipper Zero** paired with a **HoneyHoneyTeam Apex 5 V2** add-on board (an ESP32-C5 running ESP32Marauder `v1.21.1`). The pet lives on the radio signals around it: **2.4 GHz Wi-Fi**, **5 GHz Wi-Fi**, **Bluetooth Low Energy (BLE)** and **GPS**. It talks to the Apex 5 over UART and only listens: it "eats" the access points and BLE devices the Apex 5 reports passively, and goes on "GPS Walks" when satellites are in view. It never transmits attacks.
 
-It only listens. The pet "eats" the access points and BLE devices that the Apex 5 reports passively, and goes on "GPS Walks" when the Apex 5's GPS has a satellite fix. It never transmits attacks.
+v1.0 is a ground-up overhaul: new name, new original pixel-art sprites, a six-stage lifecycle inspired by the care-and-branching structure of modern Tamagotchi games such as *Tamagotchi Paradise*, four radio "fields" (biomes), a built-in mini-game, and fairer survival rules.
+
+## The Four Apex 5 Radio Fields
+
+Each radio the Apex 5 hears belongs to one of four fields. The pet's **home backdrop** changes to the field that dominates its diet, and the dominant field shapes which Adult species it grows into.
+
+| Field | Radio | Feeds the pet via |
+| --- | --- | --- |
+| **Pulse** | 2.4 GHz Wi-Fi | Dual-band Wi-Fi hunt (**Left**) |
+| **Aether** | 5 GHz Wi-Fi | Dual-band Wi-Fi hunt (**Left**) |
+| **Echo** | Bluetooth Low Energy | BLE hunt (**Right**) |
+| **Orbit** | GPS satellites | GPS Walk (**OK → GPS Walk**) |
+
+## Lifecycle
+
+| Stage | Reached at | Notes |
+| --- | --- | --- |
+| **Egg** | Start of every life | Wiggles and cracks on screen. Auto-hatches after **45 seconds**, or press **OK** to warm it and hatch instantly. |
+| **Baby** | Hatching | Cannot die; its health never drops below 1. |
+| **Kid** | 20 XP | Growing up. |
+| **Young** | 80 XP | Care Mistakes start counting from this stage. |
+| **Adult** | 200 XP | Becomes one of **6 original species** (see below), which is recorded in the Field Guide. |
+| **Elder** | 500 XP | Crowned veteran form. Unlocks **OK → Next Gen**. |
+
+### Adult species
+
+| Species | How it evolves |
+| --- | --- |
+| **Voltkit** | Diet dominated by the **Pulse** field (2.4 GHz Wi-Fi), with good care |
+| **Strato** | Diet dominated by the **Aether** field (5 GHz Wi-Fi), with good care |
+| **Pingsprite** | Diet dominated by the **Echo** field (BLE), with good care |
+| **Orbi** | Diet dominated by the **Orbit** field (GPS), with good care |
+| **C5-Seraph** | A balanced multi-radio diet (two or more fields, none above 55% of the weighted diet), with good care |
+| **Glitchling** | 3 or more Care Mistakes, whatever the diet |
+
+Because 5 GHz networks and GPS fixes are rarer than 2.4 GHz and BLE, each 5 GHz network counts 6× and each GPS walk 15× when working out the dominant field.
+
+### Care Mistakes
+
+From the **Young** stage onward, a Care Mistake is counted when the pet is left starving (hunger at 0), when 3 poops are left uncleaned for over an hour, or when sickness is left untreated for over an hour. Each kind counts at most once per episode.
+
+### Field Guide and generations
+
+- The **Field Guide** (**Up**, page 3) is a permanent collection log of the 6 Adult species, shown as `X/6`. Species you have not raised yet appear as `???`. Once unlocked, a species stays unlocked forever.
+- **Next Gen** (**OK → Next Gen**, available once the pet is an Elder) starts a fresh Egg of the next generation. All current-life stats reset to 0, including 2.4 GHz, 5 GHz, BLE and GPS counts, while the Field Guide, generation number and Best Age carry over.
+- If a pet passes away, press **OK** on the R.I.P. screen to start a new Egg.
 
 ## Features
 
-- **Dual-band Wi-Fi hunts (12 s):** TamaFL5 actively steps the Apex 5 through **2.4 GHz channels 1–13**, then through the main **5 GHz channels 36, 40, 44, 48, 149, 153, 157 and 161**. It re-sends the channel every 200 ms, so it works whether Marauder's channel hopping is on or off. (Marauder v1.21.1 leaves hopping off by default, so without this the radio would stay on channel 1.)
-- **BLE hunts (8.5 s):** runs Marauder's BLE scan and copes with headless Marauder builds, which print BLE devices glued together without newlines.
-- **GPS Walks (4.5 s):** reads NMEA data (`gpsdata`) from the Apex 5's GPS and rewards a satellite fix or satellites in view.
-- **Tamagotchi care:** hunger, happiness and health; poops to clean up; sickness and medicine; manual Sleep/Wake.
-- **Auto-Bedtime (22:00–06:00):** the pet sleeps overnight by the Flipper's clock, with slower decay.
-- **Auto-Hunt:** after 90 s idle on the home screen, the pet goes hunting by itself.
-- **Branching evolutions:** Egg → Baby (10 XP) → Teen (60 XP) → Adult (200 XP) → Elder (500 XP). The Adult/Elder form depends on what the pet has eaten: **Stone Golem** (mostly Wi-Fi), **Wave Phantom** (mostly BLE) or **Apex Dragon** (balanced diet).
-- **Offline catch-up:** when you reopen the app, the pet's state catches up using the Flipper's real-time clock (up to 48 h).
-- **Deauth Watch:** a passive counter of deauthentication frames heard nearby.
-- **5V Power toggle:** turn the Apex 5's GPIO power off from Settings to save battery while the pet stays on screen. Exiting the app also cuts 5V power.
+- **Dual-band Wi-Fi hunts (12 s):** TamaFL5 actively steps the Apex 5 through **2.4 GHz channels 1–13**, then the main **5 GHz channels 36, 40, 44, 48, 149, 153, 157 and 161**, re-sending the channel every 200 ms. It works whether Marauder's channel hopping is on or off (Marauder v1.21.1 leaves hopping off by default, which would otherwise park the radio on channel 1).
+- **BLE hunts (8.5 s):** runs Marauder's BLE scan and handles headless Marauder builds, which print BLE devices glued together without line breaks.
+- **GPS Walks (4.5 s):** reads NMEA data (`gpsdata`) from the Apex 5's GPS and rewards satellites in view or a fix.
+- **Signal Catch mini-game (15 s):** **OK → Play**. Move **Left**/**Right** to catch falling signal packets. Press **Back** to finish; a score above zero earns +15 to +25 happiness and +5 XP. Handy for cheering the pet up indoors.
+- **Tamagotchi care:** hunger, happiness and health; poops to clean; sickness and medicine; manual Sleep/Wake.
+- **Fair survival rules:**
+  - Awake: hunger drops about 3 per hour, happiness about 2 per hour, and a poop appears about every 4 awake hours.
+  - Asleep (tucked in with **Down**, or Auto-Bedtime): poops, sickness and Care Mistakes are frozen, hunger only drops about 1 every 45 minutes and never below 10 (so the pet cannot starve overnight), and health recovers.
+  - Offline catch-up: when you reopen the app, the pet catches up using the Flipper's real-time clock, up to 48 hours.
+- **Auto-Bedtime (22:00–06:00):** the pet sleeps overnight by the Flipper's clock.
+- **Auto-Hunt:** when the app is open and the pet is awake and hungry (hunger below 70), it hunts by itself every 90 seconds, alternating Wi-Fi and BLE.
+- **3-page Stats (Up):** **1/3 Vitals** (stage, species, hunger, happiness, health, Care Mistakes, age, generation), **2/3 Radio Diet** (2.4 GHz, 5 GHz, BLE, GPS counts and XP) and **3/3 Field Guide**. Use **Left**/**Right** to change page.
+- **5V power control:** turn the Apex 5's GPIO power off from the menu to save battery while the pet stays on screen. Exiting the app also cuts the 5V GPIO power automatically (if TamaFL5 switched it on).
+- **UART Test:** a diagnostics screen that sends raw Marauder commands (`info`, `sniffbeacon`, `sniffbt`, `gpsdata`, `stopscan`).
 
 ## Requirements
 
@@ -27,14 +76,36 @@ It only listens. The pet "eats" the access points and BLE devices that the Apex 
 
 ## Controls
 
+### Home screen
+
 | Button | Action |
 | --- | --- |
-| **Left** | Dual-band Wi-Fi hunt (2.4 GHz + 5 GHz) — feed |
+| **Left** | Dual-band Wi-Fi hunt (2.4 GHz + 5 GHz) |
 | **Right** | BLE hunt |
-| **Up** | Stats (press again to change page) |
-| **Down** | Sleep / Wake |
-| **OK** | Care & Settings menu (BLE scan, rest, clean, medicine, GPS walk, deauth watch, Auto-Hunt, Auto-Bedtime, UART, stats, settings) |
-| **Back** | Go back / exit the app |
+| **Up** | Open Stats |
+| **Down** | Sleep / Wake (also wakes the pet during Auto-Bedtime) |
+| **OK** | Open the menu; on an Egg, warm and hatch it; on the R.I.P. screen, start a new Egg |
+| **Back** | Cancel a running scan, or exit the app (cuts 5V power) |
+
+### Menu (OK)
+
+| Item | What it does |
+| --- | --- |
+| Play: Signal Catch | Start the 15-second mini-game |
+| GPS Walk | Check the sky for satellites |
+| Clean Room (n) | Clean up poops |
+| Medicine | Cure sickness |
+| Next Gen | Start the next generation (Elder only) |
+| Auto-Hunt | Toggle automatic hunting ON/OFF |
+| Auto-Bed | Toggle Auto-Bedtime (22:00–06:00) ON/OFF |
+| 5V Power | Toggle power to the Apex 5 ON/OFF |
+| Sound | Toggle sound ON/OFF |
+| Demo Mode | Toggle simulated scans (no Apex 5 needed) |
+| UART | Switch between USART and LPUART |
+| UART Test | Open the raw Marauder command screen |
+| Reset Egg | Start a fresh Egg |
+
+In the menu, **Up**/**Down** move, **OK** selects and **Back** returns.
 
 ## Build & Install
 
@@ -47,18 +118,28 @@ It only listens. The pet "eats" the access points and BLE devices that the Apex 
    ```sh
    git clone https://github.com/j1s2r3/TamaFL5.git
    cd TamaFL5
-   python3 make_icon.py      # recreates tamafi_10px.png (the 10x10 app icon)
+   python3 make_icon.py      # recreates tamafl5_10px.png (the 10x10 app icon)
    ufbt
    ```
-   This produces `dist/tamafi.fap`.
-3. Copy `dist/tamafi.fap` to `/ext/apps/GPIO/tamafi.fap` on the Flipper's SD card (with qFlipper, or `ufbt launch` while the Flipper is connected over USB).
-4. On the Flipper, open **Apps → GPIO → TamaFi**.
+   This produces `dist/tamafl5.fap`.
+3. Copy `dist/tamafl5.fap` to `/ext/apps/GPIO/tamafl5.fap` on the Flipper's SD card (with qFlipper, or `ufbt launch` while the Flipper is connected over USB).
+4. On the Flipper, open **Apps → GPIO → TamaFL5**.
 
-Your pet's progress is saved in `/ext/apps_data/tamafi/save.bin`.
+Your pet's progress is saved in `/ext/apps_data/tamafl5/save.bin`.
 
-## Credits
+### Repository layout
 
-Inspired by [CiferTech's TamaFi](https://github.com/cifertech/TamaFi), the Wi-Fi-aware pocket pet. The Apex 5 board and firmware come from [HoneyHoneyTeam's Apex 5 project](https://github.com/HoneyHoneyTeam/ESP32-Marauder-5G-Apex-5-Module---For-Flipper-Zero) and [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder).
+| File | Purpose |
+| --- | --- |
+| `tamafl5.c` | App entry point, screens, input handling, UART and scanning |
+| `tamafl5_logic.h` | Lifecycle, evolution, care, survival and save logic |
+| `tamafl5_sprites.h` | Original pixel-art sprites |
+| `application.fam` | Flipper app manifest |
+| `make_icon.py` | Recreates the `tamafl5_10px.png` app icon |
+
+## Credits & Inspiration
+
+Inspired by [CiferTech's TamaFi](https://github.com/cifertech/TamaFi), the Wi-Fi-aware pocket pet, and by the lifecycle and care structure of modern Tamagotchi games such as *Tamagotchi Paradise*. TamaFL5 is its own project with original characters, names and artwork. The Apex 5 board and firmware come from [HoneyHoneyTeam's Apex 5 project](https://github.com/HoneyHoneyTeam/ESP32-Marauder-5G-Apex-5-Module---For-Flipper-Zero) and [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder).
 
 ## License
 
