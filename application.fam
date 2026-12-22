@@ -1,0 +1,13 @@
+App(
+    appid="tamafi",
+    name="TamaFi",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="tamafi_app",
+    requires=["gui", "storage", "notification"],
+    stack_size=4 * 1024,
+    fap_category="GPIO",
+    fap_icon="tamafi_10px.png",
+    fap_description="TamaFi Stone Golem Wi-Fi pet fed by the Apex 5 (ESP32-C5 Marauder)",
+    fap_author="JSRoos / TamaFi Build Mentor",
+    fap_version="1.0",
+)
