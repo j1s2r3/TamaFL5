@@ -120,6 +120,11 @@ typedef struct {
     bool batt_charging;
     uint8_t batt_poll_ticks;
     bool low_batt_alerted;
+
+    /* v1.1.3 Smart 5V (Auto): on-demand power for the Apex 5 */
+    bool pwr_warmup;       /* waiting for the ESP32-C5 to boot after 5V came on */
+    uint8_t pwr_warmup_ticks;
+    bool auto5v_on;        /* Auto mode switched 5V on for the current scan / UART Test */
 } TamaFL5App;
 
 /* ------------------------------------------------------------------ */
@@ -267,16 +272,60 @@ static void uart_send(TamaFL5App* app, const char* cmd) {
     }
 }
 
+/* v1.1.3: in Auto mode 5V is only on while a real (non-Demo) Wi-Fi/BLE scan or UART
+ * Test is running. GPS walks never need 5V (the Apex 5 GPS runs on 3.3V). */
+static bool auto5v_busy(const TamaFL5App* app) {
+    return app->auto5v_on && (app->scan != ScanNone || app->view == ViewUart);
+}
+
+static void power5v_off(TamaFL5App* app) {
+    /* Reliable shutoff: also cut 5V if another app / Momentum left OTG on */
+    if(furi_hal_power_is_otg_enabled()) furi_hal_power_disable_otg();
+    app->otg_enabled_by_us = false;
+}
+
 static void power_apply(TamaFL5App* app) {
-    if(app->settings.power5v) {
+    if(app->settings.power5v == TFL5_PWR_ON) {
         if(!furi_hal_power_is_otg_enabled()) {
             if(furi_hal_power_enable_otg()) app->otg_enabled_by_us = true;
         }
+    } else if(app->settings.power5v == TFL5_PWR_AUTO && auto5v_busy(app)) {
+        /* Auto, mid-scan: leave 5V on; it is cut when the scan ends */
     } else {
-        /* Reliable shutoff: also cut 5V if another app / Momentum left OTG on */
-        if(furi_hal_power_is_otg_enabled()) furi_hal_power_disable_otg();
-        app->otg_enabled_by_us = false;
+        /* OFF, or Auto while idle */
+        power5v_off(app);
+        if(app->settings.power5v != TFL5_PWR_AUTO) {
+            app->auto5v_on = false;
+            app->pwr_warmup = false;
+        }
     }
+}
+
+/* Auto mode: switch 5V on before a scan / UART Test. */
+static void auto5v_begin(TamaFL5App* app) {
+    if(!furi_hal_power_is_otg_enabled()) {
+        if(furi_hal_power_enable_otg()) app->otg_enabled_by_us = true;
+    }
+    app->auto5v_on = true;
+    app->pwr_warmup = true;
+    app->pwr_warmup_ticks = 0;
+}
+
+/* Auto mode: cut 5V again once the scan / UART Test is over. */
+static void auto5v_release(TamaFL5App* app) {
+    if(!app->auto5v_on) return;
+    app->auto5v_on = false;
+    app->pwr_warmup = false;
+    if(app->settings.power5v == TFL5_PWR_AUTO) power5v_off(app);
+}
+
+/* Throw away bytes sitting in the UART RX buffer (e.g. ESP32-C5 boot chatter). */
+static void uart_rx_discard(TamaFL5App* app) {
+    uint8_t chunk[64];
+    while(furi_stream_buffer_receive(app->rx_stream, chunk, sizeof(chunk), 0) > 0) {
+    }
+    app->line_len = 0;
+    app->idle_rx_ticks = 0;
 }
 
 static void wifi_send_channel(TamaFL5App* app, uint8_t ch) {
@@ -411,8 +460,35 @@ static void uart_drain(TamaFL5App* app) {
     }
 }
 
+/* Send the commands that begin a scan (or the UART Test). */
+static void scan_begin_commands(TamaFL5App* app) {
+    if(app->scan == ScanPing) {
+        uart_send(app, "info\n");
+    } else if(!app->scan_simulated) {
+        uart_send(app, "stopscan\n");
+    }
+}
+
+static void scan_announce(TamaFL5App* app, bool is_auto) {
+    if(app->scan == ScanWifi)
+        toast_set(app, is_auto ? "Auto-Hunt: Wi-Fi..." : "Hunting 2.4G+5G...", 25);
+    else if(app->scan == ScanBle)
+        toast_set(app, is_auto ? "Auto-Hunt: BLE..." : "Scanning BLE...", 25);
+    else if(app->scan == ScanGps)
+        toast_set(app, "GPS: checking sky...", 25);
+}
+
 static void scan_start(TamaFL5App* app, Tfl5ScanKind kind, bool is_auto) {
     if(app->dead || app->scan != ScanNone) return;
+
+    const bool simulated = (app->settings.demo != 0) && (kind != ScanPing);
+    /* 5V OFF: Wi-Fi/BLE hunts cannot work (the ESP32-C5 needs 5V). GPS still works. */
+    if((kind == ScanWifi || kind == ScanBle) && !simulated &&
+       app->settings.power5v == TFL5_PWR_OFF) {
+        toast_set(app, "5V is OFF! Set Auto/ON", 30);
+        notify(app, &sequence_blink_red_100, NULL);
+        return;
+    }
 
     /* Running any scan while in Egg stage immediately hatches the egg! */
     if(app->pet.stage == StageEgg && kind != ScanPing) {
@@ -435,8 +511,15 @@ static void scan_start(TamaFL5App* app, Tfl5ScanKind kind, bool is_auto) {
         app->uart_log_len = 0;
         app->uart_log_active = true;
         uart_log_append(app, "=== TamaFL5 UART Test ===\n");
-        uart_send(app, "info\n");
         app->view = ViewUart;
+        if(app->settings.power5v == TFL5_PWR_AUTO) {
+            /* Auto: power the Apex 5 for the test and let it boot first */
+            auto5v_begin(app);
+            uart_rx_discard(app);
+            log_push(app, "Waking Apex 5 (5V Auto)...");
+        } else {
+            scan_begin_commands(app);
+        }
         return;
     }
 
@@ -444,16 +527,16 @@ static void scan_start(TamaFL5App* app, Tfl5ScanKind kind, bool is_auto) {
                          (kind == ScanBle)  ? TFL5_BLE_SCAN_TICKS :
                                               TFL5_GPS_SCAN_TICKS;
 
-    if(!app->scan_simulated) {
-        uart_send(app, "stopscan\n");
+    if(app->settings.power5v == TFL5_PWR_AUTO && !app->scan_simulated &&
+       (kind == ScanWifi || kind == ScanBle)) {
+        /* Auto: wake the Apex 5 and wait for it to boot before sending commands */
+        auto5v_begin(app);
+        uart_rx_discard(app);
+        toast_set(app, "Waking Apex 5...", 30);
+    } else {
+        scan_begin_commands(app);
+        scan_announce(app, is_auto);
     }
-
-    if(kind == ScanWifi)
-        toast_set(app, is_auto ? "Auto-Hunt: Wi-Fi..." : "Hunting 2.4G+5G...", 25);
-    else if(kind == ScanBle)
-        toast_set(app, is_auto ? "Auto-Hunt: BLE..." : "Scanning BLE...", 25);
-    else
-        toast_set(app, "GPS: checking sky...", 25);
 
     notify(app, &sequence_blink_blue_10, NULL);
 }
@@ -481,7 +564,7 @@ static void wifi_channel_tick(TamaFL5App* app) {
 }
 
 static void scan_commands_tick(TamaFL5App* app) {
-    if(app->scan_simulated) return;
+    if(app->scan_simulated || app->pwr_warmup) return;
     switch(app->scan) {
     case ScanWifi:
         if(app->scan_ticks == 2) uart_send(app, "sniffbeacon\n");
@@ -511,6 +594,8 @@ static void scan_finish(TamaFL5App* app) {
     }
     line_flush(app);
     app->scan = ScanNone;
+    /* Auto: UART Test keeps 5V on while its screen is open (released on Back) */
+    if(kind != ScanPing) auto5v_release(app);
 
     if(kind == ScanPing || app->dead) return;
 
@@ -661,8 +746,30 @@ static void tick(TamaFL5App* app) {
     if(app->toast_ticks > 0) app->toast_ticks--;
     if(app->happy_ticks > 0) app->happy_ticks--;
 
-    /* Drain UART every tick */
-    uart_drain(app);
+    /* Drain UART every tick (during the Auto warmup, drop the C5 boot chatter) */
+    if(app->pwr_warmup) {
+        uart_rx_discard(app);
+    } else {
+        uart_drain(app);
+    }
+
+    /* Auto 5V warmup: once the ESP32-C5 has booted, flush leftovers and start */
+    if(app->pwr_warmup) {
+        if(app->scan == ScanNone) {
+            app->pwr_warmup = false;
+        } else if(++app->pwr_warmup_ticks >= TFL5_PWR_WARMUP_TICKS) {
+            app->pwr_warmup = false;
+            uart_rx_discard(app);
+            app->scan_rx_start = app->rx_bytes_total;
+            app->scan_ticks = 0;
+            scan_begin_commands(app);
+            if(app->scan == ScanPing) {
+                log_push(app, "Apex 5 ready");
+            } else {
+                scan_announce(app, app->auto_scan);
+            }
+        }
+    }
 
     /* Initial stopscan after power-on */
     if(app->stop_pending) {
@@ -675,7 +782,7 @@ static void tick(TamaFL5App* app) {
     }
 
     /* Active scan progression */
-    if(app->scan != ScanNone) {
+    if(app->scan != ScanNone && !app->pwr_warmup) {
         app->scan_ticks++;
         scan_commands_tick(app);
         if(app->scan_ticks >= app->scan_duration) {
@@ -742,7 +849,9 @@ static void tick(TamaFL5App* app) {
             if(tfl5_pet_is_dead(&app->pet)) {
                 app->dead = true;
                 app->resting = false;
+                if(app->scan != ScanNone && !app->scan_simulated) uart_send(app, "stopscan\n");
                 app->scan = ScanNone;
+                auto5v_release(app);
                 app->view = ViewMain;
                 toast_set(app, "Pet passed away...", 40);
                 notify(app, &sequence_blink_red_100, &sequence_error);
@@ -754,7 +863,13 @@ static void tick(TamaFL5App* app) {
     /* Auto-Hunt every 90 s when open, awake, and hungry (< 70%) */
     bool hunt_ok = app->settings.auto_hunt && app->view == ViewMain && app->scan == ScanNone &&
                    !app->dead && !pet_asleep(app) && app->pet.stage != StageEgg &&
-                   app->pet.hunger < 70u;
+                   app->pet.hunger < 70u &&
+                   /* 5V OFF: Auto-Hunt paused unless Demo Mode simulates the scans */
+                   (app->settings.power5v != TFL5_PWR_OFF || app->settings.demo);
+    /* Safety net: Auto mode never leaves 5V on while idle */
+    if(app->settings.power5v == TFL5_PWR_AUTO && app->auto5v_on && !auto5v_busy(app)) {
+        auto5v_release(app);
+    }
     if(hunt_ok) {
         if(++app->hunt_idle_ticks >= TFL5_AUTO_HUNT_TICKS) {
             app->hunt_idle_ticks = 0;
@@ -932,8 +1047,8 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     }
 
     /* Right side: Flipper battery % (with + while charging) is ALWAYS shown,
-     * right-aligned at x=126. When 5V is off, a compact "!5V" badge sits just
-     * left of it; while asleep "ZZZ" sits left of that. The middle text
+     * right-aligned at x=126. When 5V is off, a compact "!5V" badge (or "5VA" in
+     * Auto mode) sits just left of it; while asleep "ZZZ" sits left of that. The middle text
      * (F:NN H:NN / [!] SICK / Gen N) keeps its usual x=50 position and only
      * slides when the badges need the room.
      * Every FontSecondary glyph ends with a 1px blank column, so two strings
@@ -946,10 +1061,13 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     snprintf(
         batt, sizeof(batt), "%u%%%s", (unsigned)app->batt_pct, app->batt_charging ? "+" : "");
     const int batt_w = (int)canvas_string_width(canvas, batt);
-    const int v5_w = (int)canvas_string_width(canvas, "!5V");
+    const char* badge5 = (app->settings.power5v == TFL5_PWR_OFF)  ? "!5V" :
+                         (app->settings.power5v == TFL5_PWR_AUTO) ? "5VA" :
+                                                                    NULL;
+    const int v5_w = badge5 ? (int)canvas_string_width(canvas, badge5) : 0;
     const int zzz_w = (int)canvas_string_width(canvas, "ZZZ");
     const int mid_w = (int)canvas_string_width(canvas, mid);
-    const bool off5 = !app->settings.power5v;
+    const bool off5 = badge5 != NULL;
     const bool asleep = pet_asleep(app);
 
     /* Left edge (advance) of the leftmost right-hand badge */
@@ -977,7 +1095,7 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     int x = 126 - batt_w;
     if(off5) {
         x = x + 1 - v5_w;
-        canvas_draw_str(canvas, x, 8, "!5V");
+        canvas_draw_str(canvas, x, 8, badge5);
     }
     if(show_zzz) {
         x = x + 1 - zzz_w;
@@ -1001,7 +1119,13 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     draw_pet(canvas, app);
 
     /* Bottom bar */
-    if(app->scan != ScanNone && app->scan != ScanPing) {
+    if(app->pwr_warmup && app->scan != ScanNone && app->scan != ScanPing) {
+        /* Auto 5V: Apex 5 is booting */
+        canvas_draw_rbox(canvas, 2, 53, 124, 11, 2);
+        canvas_set_color(canvas, ColorWhite);
+        canvas_draw_str_aligned(canvas, 64, 61, AlignCenter, AlignBottom, "Waking Apex 5...");
+        canvas_set_color(canvas, ColorBlack);
+    } else if(app->scan != ScanNone && app->scan != ScanPing) {
         uint8_t pct = (uint8_t)((app->scan_ticks * 100u) / (app->scan_duration ? app->scan_duration : 1u));
         if(pct > 100u) pct = 100u;
         canvas_draw_frame(canvas, 2, 55, 60, 7);
@@ -1169,7 +1293,15 @@ static void menu_label(const TamaFL5App* app, uint8_t idx, char* out, size_t n) 
         break;
     case 5: snprintf(out, n, "Auto-Hunt: %s", app->settings.auto_hunt ? "ON" : "OFF"); break;
     case 6: snprintf(out, n, "Auto-Bed: %s", app->settings.auto_bed ? "ON" : "OFF"); break;
-    case 7: snprintf(out, n, "5V Power: %s", app->settings.power5v ? "ON" : "OFF"); break;
+    case 7:
+        snprintf(
+            out,
+            n,
+            "5V Power: %s",
+            app->settings.power5v == TFL5_PWR_OFF  ? "OFF" :
+            app->settings.power5v == TFL5_PWR_AUTO ? "Auto" :
+                                                     "ON");
+        break;
     case 8: snprintf(out, n, "Sound: %s", app->settings.sound ? "ON" : "OFF"); break;
     case 9:
         snprintf(out, n, "Backlight: %s", app->settings.backlight ? "Always On" : "Auto");
@@ -1335,10 +1467,14 @@ static void menu_select(TamaFL5App* app) {
         app->settings.auto_bed = !app->settings.auto_bed;
         app->dirty = true;
         break;
-    case 7: /* 5V Power */
-        app->settings.power5v = !app->settings.power5v;
+    case 7: /* 5V Power: OFF -> ON -> Auto -> OFF */
+        app->settings.power5v = (app->settings.power5v == TFL5_PWR_OFF)  ? TFL5_PWR_ON :
+                                (app->settings.power5v == TFL5_PWR_ON)   ? TFL5_PWR_AUTO :
+                                                                           TFL5_PWR_OFF;
+        if(app->settings.power5v != TFL5_PWR_AUTO) app->auto5v_on = false;
         power_apply(app);
         app->dirty = true;
+        save_store(app); /* remember the choice right away */
         break;
     case 8: /* Sound */
         app->settings.sound = !app->settings.sound;
@@ -1435,7 +1571,9 @@ static void handle_input(TamaFL5App* app, const InputEvent* ev) {
             uart_log_save(app);
             app->uart_log_active = false;
             app->scan = ScanNone;
+            app->pwr_warmup = false;
             app->view = ViewMain;
+            auto5v_release(app); /* Auto: 5V back off after the UART Test */
         }
         return;
     }
@@ -1490,6 +1628,7 @@ static void handle_input(TamaFL5App* app, const InputEvent* ev) {
                 if(app->scan == ScanWifi) wifi_send_channel(app, 1);
             }
             app->scan = ScanNone;
+            auto5v_release(app); /* Auto: 5V back off right away */
             toast_set(app, "Scan cancelled", 15);
         } else {
             app->running = false;
@@ -1573,7 +1712,9 @@ int32_t tamafl5_app(void* p) {
     uart_log_save(app);
     save_store(app);
     uart_close(app);
-    if(app->otg_enabled_by_us) {
+    if(app->settings.power5v == TFL5_PWR_AUTO || app->settings.power5v == TFL5_PWR_OFF) {
+        power5v_off(app); /* Auto/OFF: make sure 5V is off after exit */
+    } else if(app->otg_enabled_by_us) {
         furi_hal_power_disable_otg();
         app->otg_enabled_by_us = false;
     }

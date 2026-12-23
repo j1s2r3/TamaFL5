@@ -776,6 +776,82 @@ static void test_backlight_setting_save_compat(void) {
     assert(s2.backlight == 0);
 }
 
+static void test_power5v_auto_setting_save_compat(void) {
+    /* v1.1.3: 3-state 5V Power, save layout unchanged */
+    assert(sizeof(Tfl5SaveFile) == 236);
+    assert(sizeof(Tfl5Settings) == 8);
+    assert(offsetof(Tfl5Settings, power5v) == 3);
+    assert(TFL5_PWR_OFF == 0u && TFL5_PWR_ON == 1u && TFL5_PWR_AUTO == 2u);
+    assert(TFL5_PWR_WARMUP_TICKS == 25u); /* 2.5 s at 100 ms ticks */
+
+    /* Fresh defaults use Auto */
+    Tfl5Settings s;
+    tfl5_settings_defaults(&s);
+    assert(s.power5v == TFL5_PWR_AUTO);
+
+    Tfl5Pet p;
+    Tfl5Lineage l;
+    tfl5_pet_defaults(&p);
+    tfl5_lineage_defaults(&l);
+    p.stage = StageYoung;
+    p.xp = 123;
+    p.hunger = 61;
+
+    /* OFF / ON / Auto each round-trip through save + load */
+    const uint8_t modes[3] = {TFL5_PWR_OFF, TFL5_PWR_ON, TFL5_PWR_AUTO};
+    for(int i = 0; i < 3; i++) {
+        Tfl5SaveFile sf;
+        s.power5v = modes[i];
+        tfl5_save_pack(&sf, &p, &l, &s, 2000u, false);
+        Tfl5Pet p2;
+        Tfl5Lineage l2;
+        Tfl5Settings s2;
+        assert(tfl5_save_unpack(&sf, &p2, &l2, &s2));
+        assert(s2.power5v == modes[i]);
+        assert(p2.stage == StageYoung && p2.xp == 123 && p2.hunger == 61);
+    }
+
+    /* v1.1.2-style saves (power5v 0 or 1) load unchanged */
+    for(int i = 0; i < 2; i++) {
+        Tfl5SaveFile sf;
+        s.power5v = (uint8_t)i;
+        s.backlight = 1; /* v1.1.2 Always On choice preserved too */
+        tfl5_save_pack(&sf, &p, &l, &s, 2000u, false);
+        assert(sf.size == 236);
+        Tfl5Pet p2;
+        Tfl5Lineage l2;
+        Tfl5Settings s2;
+        assert(tfl5_save_unpack(&sf, &p2, &l2, &s2));
+        assert(s2.power5v == (uint8_t)i);
+        assert(s2.backlight == 1);
+    }
+    s.backlight = 0;
+
+    /* Invalid values (>= 3) sanitize to Auto */
+    const uint8_t bad[4] = {3u, 4u, 42u, 255u};
+    for(int i = 0; i < 4; i++) {
+        Tfl5SaveFile sf;
+        tfl5_save_pack(&sf, &p, &l, &s, 2000u, false);
+        sf.settings.power5v = bad[i];
+        sf.checksum = tfl5_checksum(&sf, sizeof(Tfl5SaveFile) - sizeof(uint32_t));
+        Tfl5Pet p2;
+        Tfl5Lineage l2;
+        Tfl5Settings s2;
+        assert(tfl5_save_unpack(&sf, &p2, &l2, &s2));
+        assert(s2.power5v == TFL5_PWR_AUTO);
+        assert(p2.xp == 123); /* pet survives */
+    }
+
+    /* Menu cycle OFF -> ON -> Auto -> OFF */
+    uint8_t m = TFL5_PWR_OFF;
+    m = (m == TFL5_PWR_OFF) ? TFL5_PWR_ON : (m == TFL5_PWR_ON) ? TFL5_PWR_AUTO : TFL5_PWR_OFF;
+    assert(m == TFL5_PWR_ON);
+    m = (m == TFL5_PWR_OFF) ? TFL5_PWR_ON : (m == TFL5_PWR_ON) ? TFL5_PWR_AUTO : TFL5_PWR_OFF;
+    assert(m == TFL5_PWR_AUTO);
+    m = (m == TFL5_PWR_OFF) ? TFL5_PWR_ON : (m == TFL5_PWR_ON) ? TFL5_PWR_AUTO : TFL5_PWR_OFF;
+    assert(m == TFL5_PWR_OFF);
+}
+
 int main(void) {
     printf("Running TamaFL5 host unit tests...\n");
     RUN_TEST(test_egg_hatch);
@@ -795,6 +871,7 @@ int main(void) {
     RUN_TEST(test_v1_save_backward_compat);
     RUN_TEST(test_low_battery_latch);
     RUN_TEST(test_backlight_setting_save_compat);
+    RUN_TEST(test_power5v_auto_setting_save_compat);
     printf("ALL %d TEST SUITES PASSED!\n", tests_passed);
     return 0;
 }

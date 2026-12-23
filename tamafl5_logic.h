@@ -32,6 +32,12 @@
 #define TFL5_GPS_SCAN_TICKS  45u /* 4.5 s */
 #define TFL5_AUTO_HUNT_TICKS 900u /* 90 s idle */
 
+/* v1.1.3: 5V Power setting (Tfl5Settings.power5v) */
+#define TFL5_PWR_OFF  0u /* 5V OTG always off; Wi-Fi/BLE hunts paused (unless Demo) */
+#define TFL5_PWR_ON   1u /* 5V OTG on while the app is open */
+#define TFL5_PWR_AUTO 2u /* Smart on-demand: 5V on only while a Wi-Fi/BLE scan or UART Test runs */
+#define TFL5_PWR_WARMUP_TICKS 25u /* 2.5 s for the ESP32-C5 to boot after 5V comes on */
+
 /* Signal Catch mini-game */
 #define TFL5_GAME_TICKS      150u /* 15.0 s */
 #define TFL5_GAME_MAX_PKTS   5u
@@ -130,7 +136,8 @@ typedef struct {
     uint8_t uart_lpuart; /* 0 = USART (13/14), 1 = LPUART (15/16) */
     uint8_t sound;       /* 0/1 */
     uint8_t demo;        /* 0/1 */
-    uint8_t power5v;     /* 0/1 */
+    uint8_t power5v;     /* v1.1.3: 0 = OFF, 1 = ON, 2 = Auto (on-demand). Same byte, so
+                            v1.1.x saves (0 or 1) load unchanged. */
     uint8_t auto_bed;    /* 0/1 (22:00-06:00) */
     uint8_t auto_hunt;   /* 0/1 */
     uint8_t backlight;   /* v1.1.2: 0 = Auto (Flipper timeout, default), 1 = Always On.
@@ -287,7 +294,7 @@ static inline void tfl5_settings_defaults(Tfl5Settings* s) {
     s->uart_lpuart = 0;
     s->sound = 1;
     s->demo = 0;
-    s->power5v = 1;
+    s->power5v = TFL5_PWR_AUTO; /* fresh pets: smart on-demand 5V (existing saves keep theirs) */
     s->auto_bed = 1;
     s->auto_hunt = 1;
 }
@@ -810,6 +817,7 @@ static inline bool tfl5_save_unpack(
     if(l->generation == 0u) l->generation = 1u;
     if(l->bssid_ring_idx >= TFL5_BSSID_RING) l->bssid_ring_idx = 0u;
     if(s->backlight > 1u) s->backlight = 0u; /* anything odd falls back to Auto */
+    if(s->power5v > TFL5_PWR_AUTO) s->power5v = TFL5_PWR_AUTO; /* anything odd -> Auto */
     return true;
 }
 
