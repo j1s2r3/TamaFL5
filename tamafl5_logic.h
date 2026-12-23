@@ -133,7 +133,10 @@ typedef struct {
     uint8_t power5v;     /* 0/1 */
     uint8_t auto_bed;    /* 0/1 (22:00-06:00) */
     uint8_t auto_hunt;   /* 0/1 */
-    uint8_t _pad[2];
+    uint8_t backlight;   /* v1.1.2: 0 = Auto (Flipper timeout, default), 1 = Always On.
+                            Reuses the first reserved padding byte, so the save layout is unchanged
+                            and older saves (padding = 0) load as Auto. */
+    uint8_t _pad[1];
 } Tfl5Settings;
 
 typedef struct {
@@ -145,6 +148,11 @@ typedef struct {
     Tfl5Settings settings;
     uint32_t checksum;
 } Tfl5SaveFile;
+
+/* Backward compatibility: the save file must stay exactly 236 bytes so existing
+ * save.bin files keep loading. */
+_Static_assert(sizeof(Tfl5SaveFile) == 236, "Tfl5SaveFile layout changed");
+_Static_assert(sizeof(Tfl5Settings) == 8, "Tfl5Settings layout changed");
 
 typedef struct {
     uint16_t seen_hash[TFL5_MAX_SEEN];
@@ -801,6 +809,7 @@ static inline bool tfl5_save_unpack(
     tfl5_migrate_care_v1(p);
     if(l->generation == 0u) l->generation = 1u;
     if(l->bssid_ring_idx >= TFL5_BSSID_RING) l->bssid_ring_idx = 0u;
+    if(s->backlight > 1u) s->backlight = 0u; /* anything odd falls back to Auto */
     return true;
 }
 

@@ -1,4 +1,11 @@
-# TamaFL5 v1.1.1
+# TamaFL5 v1.1.2
+
+**What's new in v1.1.2:**
+
+- **Backlight is now `Auto` by default.** Earlier versions kept the Flipper's backlight forced on for as long as TamaFL5 was open. Now the backlight follows your normal Flipper/Momentum backlight timeout and turns off by itself, and any button press lights it again, just like in other apps.
+- New menu item **`Backlight: Auto / Always On`** (below `Sound`). Choose `Always On` if you want the old behaviour. The choice is saved with your pet.
+- The 5% low-battery alert lights the backlight, so the warning is readable even if the screen has gone dim.
+- Your existing pet carries over: the new setting uses a spare byte in the save file, so the save layout is unchanged (236 bytes).
 
 **What's new in v1.1.1:**
 
@@ -84,6 +91,7 @@ Each kind counts at most once per incident, and its latch only clears once the p
 - **Auto-Hunt:** when the app is open and the pet is awake and hungry (hunger below 70), it hunts by itself every 90 seconds, alternating Wi-Fi and BLE.
 - **3-page Stats (Up):** **1/3 Vitals** (stage, species, hunger, happiness, health, Care Mistakes, age, generation), **2/3 Radio Diet** (2.4 GHz, 5 GHz, BLE, GPS counts and XP) and **3/3 Field Guide**. Use **Left**/**Right** to change page.
 - **5V power control:** turn the Apex 5's GPIO power off from the menu to save battery while the pet stays on screen. Since v1.1.1, switching it OFF cuts the 5V GPIO output even if another app or Momentum left it on. Exiting the app also cuts the 5V GPIO power automatically (if TamaFL5 switched it on).
+- **Backlight:** `Auto` by default since v1.1.2, so the screen backlight times out normally to save battery; switch it to `Always On` from the menu if you prefer. Exiting the app always restores the normal backlight behaviour.
 - **UART Test:** a diagnostics screen that sends raw Marauder commands (`info`, `sniffbeacon`, `sniffbt`, `gpsdata`, `stopscan`).
 
 ## Care, Sickness & Health
@@ -177,6 +185,7 @@ A Baby's health never drops below 1.
 | Auto-Bed | Toggle Auto-Bedtime (22:00–06:00) ON/OFF |
 | 5V Power | Toggle power to the Apex 5 ON/OFF |
 | Sound | Toggle sound ON/OFF |
+| Backlight | Toggle `Auto` (follows the Flipper backlight timeout, default) or `Always On` |
 | Demo Mode | Toggle simulated scans (no Apex 5 needed) |
 | UART | Switch between USART and LPUART |
 | UART Test | Open the raw Marauder command screen |
@@ -213,6 +222,7 @@ Your pet's progress is saved in `/ext/apps_data/tamafl5/save.bin`.
 | `tamafl5_sprites.h` | Original pixel-art sprites |
 | `application.fam` | Flipper app manifest |
 | `make_icon.py` | Recreates the `tamafl5_10px.png` app icon |
+| `tests/test_tamafl5.c` | Host unit tests for the game logic (run with `gcc -std=c11 -Wall -Wextra -Werror -o /tmp/t tests/test_tamafl5.c && /tmp/t`) |
 
 ## Credits & Inspiration
 

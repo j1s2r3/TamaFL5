@@ -126,6 +126,15 @@ typedef struct {
 /* Helpers & Notifications                                             */
 /* ------------------------------------------------------------------ */
 
+/* v1.1.2 backlight: Auto (default) follows the Flipper/Momentum backlight timeout;
+ * Always On keeps the screen lit while the app is open. */
+static void backlight_apply(TamaFL5App* app) {
+    notification_message(
+        app->notifications,
+        app->settings.backlight ? &sequence_display_backlight_enforce_on :
+                                  &sequence_display_backlight_enforce_auto);
+}
+
 static void toast_set(TamaFL5App* app, const char* text, uint8_t ticks) {
     strncpy(app->toast, text, sizeof(app->toast) - 1);
     app->toast[sizeof(app->toast) - 1] = 0;
@@ -719,6 +728,8 @@ static void tick(TamaFL5App* app) {
         if(tfl5_low_batt_check(&app->low_batt_alerted, app->batt_pct, app->batt_charging)) {
             notification_message(app->notifications, &sequence_audiovisual_alert);
             toast_set(app, "Battery 5%! Charge!", 50);
+            /* Wake the backlight so the alert is readable if the screen has dimmed */
+            notification_message(app->notifications, &sequence_display_backlight_on);
             save_store(app); /* persist pet progress before the Flipper dies */
         }
     }
@@ -1141,7 +1152,7 @@ static void draw_stats(Canvas* canvas, TamaFL5App* app) {
     }
 }
 
-#define MENU_ITEMS 13u
+#define MENU_ITEMS 14u
 
 static void menu_label(const TamaFL5App* app, uint8_t idx, char* out, size_t n) {
     switch(idx) {
@@ -1160,10 +1171,13 @@ static void menu_label(const TamaFL5App* app, uint8_t idx, char* out, size_t n) 
     case 6: snprintf(out, n, "Auto-Bed: %s", app->settings.auto_bed ? "ON" : "OFF"); break;
     case 7: snprintf(out, n, "5V Power: %s", app->settings.power5v ? "ON" : "OFF"); break;
     case 8: snprintf(out, n, "Sound: %s", app->settings.sound ? "ON" : "OFF"); break;
-    case 9: snprintf(out, n, "Demo Mode: %s", app->settings.demo ? "ON" : "OFF"); break;
-    case 10: snprintf(out, n, "UART: %s", app->settings.uart_lpuart ? "LPUART" : "USART"); break;
-    case 11: snprintf(out, n, "UART Test"); break;
-    case 12: snprintf(out, n, "Reset Egg"); break;
+    case 9:
+        snprintf(out, n, "Backlight: %s", app->settings.backlight ? "Always On" : "Auto");
+        break;
+    case 10: snprintf(out, n, "Demo Mode: %s", app->settings.demo ? "ON" : "OFF"); break;
+    case 11: snprintf(out, n, "UART: %s", app->settings.uart_lpuart ? "LPUART" : "USART"); break;
+    case 12: snprintf(out, n, "UART Test"); break;
+    case 13: snprintf(out, n, "Reset Egg"); break;
     default: out[0] = 0; break;
     }
 }
@@ -1330,19 +1344,25 @@ static void menu_select(TamaFL5App* app) {
         app->settings.sound = !app->settings.sound;
         app->dirty = true;
         break;
-    case 9: /* Demo Mode */
+    case 9: /* Backlight */
+        app->settings.backlight = app->settings.backlight ? 0u : 1u;
+        backlight_apply(app);
+        app->dirty = true;
+        save_store(app); /* remember the choice right away */
+        break;
+    case 10: /* Demo Mode */
         app->settings.demo = !app->settings.demo;
         app->dirty = true;
         break;
-    case 10: /* UART */
+    case 11: /* UART */
         app->settings.uart_lpuart = !app->settings.uart_lpuart;
         uart_open(app);
         app->dirty = true;
         break;
-    case 11: /* UART Test */
+    case 12: /* UART Test */
         scan_start(app, ScanPing, false);
         break;
-    case 12: /* Reset Egg */
+    case 13: /* Reset Egg */
         tfl5_reset_pet(&app->pet, &app->lineage, false);
         app->resting = false;
         app->dead = false;
@@ -1529,7 +1549,7 @@ int32_t tamafl5_app(void* p) {
     app->timer = furi_timer_alloc(timer_callback, FuriTimerTypePeriodic, app);
     furi_timer_start(app->timer, furi_ms_to_ticks(TFL5_TICK_MS));
 
-    notification_message(app->notifications, &sequence_display_backlight_enforce_on);
+    backlight_apply(app); /* Auto by default (respects the Flipper's backlight timeout) */
 
     AppEvent ev;
     while(app->running) {
