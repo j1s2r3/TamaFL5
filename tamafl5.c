@@ -263,8 +263,9 @@ static void power_apply(TamaFL5App* app) {
         if(!furi_hal_power_is_otg_enabled()) {
             if(furi_hal_power_enable_otg()) app->otg_enabled_by_us = true;
         }
-    } else if(app->otg_enabled_by_us) {
-        furi_hal_power_disable_otg();
+    } else {
+        /* Reliable shutoff: also cut 5V if another app / Momentum left OTG on */
+        if(furi_hal_power_is_otg_enabled()) furi_hal_power_disable_otg();
         app->otg_enabled_by_us = false;
     }
 }
@@ -910,8 +911,6 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
                         (p->stage >= StageAdult && p->species != SpeciesNone)
                             ? tfl5_species_name(p->species)
                             : tfl5_stage_name(p->stage);
-    canvas_draw_str(canvas, 2, 8, title);
-
     char mid[24];
     if(p->sick) {
         snprintf(mid, sizeof(mid), p->sick >= 2u ? "[!] SICK!" : "[!] SICK");
@@ -920,24 +919,71 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     } else {
         snprintf(mid, sizeof(mid), "F:%u H:%u", (unsigned)p->hunger, (unsigned)p->happiness);
     }
-    canvas_draw_str(canvas, 50, 8, mid);
 
-    /* Right badge: battery % (with + while charging). Sleep / 5V-off states
-     * take priority; the radio field is still shown on Stats pages 1 and 2. */
-    char badge[12];
-    if(pet_asleep(app)) {
-        snprintf(badge, sizeof(badge), "ZZZ");
-    } else if(!app->settings.power5v) {
-        snprintf(badge, sizeof(badge), "5V-");
-    } else {
-        snprintf(
-            badge,
-            sizeof(badge),
-            "%u%%%s",
-            (unsigned)app->batt_pct,
-            app->batt_charging ? "+" : "");
+    /* Right side: Flipper battery % (with + while charging) is ALWAYS shown,
+     * right-aligned at x=126. When 5V is off, a compact "!5V" badge sits just
+     * left of it; while asleep "ZZZ" sits left of that. The middle text
+     * (F:NN H:NN / [!] SICK / Gen N) keeps its usual x=50 position and only
+     * slides when the badges need the room.
+     * Every FontSecondary glyph ends with a 1px blank column, so two strings
+     * may overlap by 1px of advance without any pixels colliding. Fit rule:
+     * title + middle must fit in the space left of the badges, allowing that
+     * 1px at each boundary. If a long species name would not fit, the top bar
+     * falls back to a short species label (Ping / Seraph / Glitch), and "ZZZ"
+     * is only drawn when everything still fits (the sleeping sprite shows it). */
+    char batt[8];
+    snprintf(
+        batt, sizeof(batt), "%u%%%s", (unsigned)app->batt_pct, app->batt_charging ? "+" : "");
+    const int batt_w = (int)canvas_string_width(canvas, batt);
+    const int v5_w = (int)canvas_string_width(canvas, "!5V");
+    const int zzz_w = (int)canvas_string_width(canvas, "ZZZ");
+    const int mid_w = (int)canvas_string_width(canvas, mid);
+    const bool off5 = !app->settings.power5v;
+    const bool asleep = pet_asleep(app);
+
+    /* Left edge (advance) of the leftmost right-hand badge */
+    int badges_left = 126 - batt_w;
+    if(off5) badges_left = badges_left + 1 - v5_w;
+    int with_zzz = asleep ? badges_left + 1 - zzz_w : badges_left;
+
+    const char* shown = title;
+    #define TFL5_HUD_FITS(t, left) \
+        (2 + (int)canvas_string_width(canvas, (t)) + mid_w <= (left) + 2)
+    bool show_zzz = asleep && TFL5_HUD_FITS(shown, with_zzz);
+    if(!show_zzz && !TFL5_HUD_FITS(shown, badges_left) && p->stage >= StageAdult) {
+        if(p->species == SpeciesPingsprite) shown = "Ping";
+        else if(p->species == SpeciesC5Seraph) shown = "Seraph";
+        else if(p->species == SpeciesGlitchling) shown = "Glitch";
+        show_zzz = asleep && TFL5_HUD_FITS(shown, with_zzz);
     }
-    canvas_draw_str_aligned(canvas, 126, 8, AlignRight, AlignBottom, badge);
+    #undef TFL5_HUD_FITS
+    if(show_zzz) badges_left = with_zzz;
+
+    canvas_draw_str(canvas, 2, 8, shown);
+    const int title_right = 2 + (int)canvas_string_width(canvas, shown);
+
+    canvas_draw_str_aligned(canvas, 126, 8, AlignRight, AlignBottom, batt);
+    int x = 126 - batt_w;
+    if(off5) {
+        x = x + 1 - v5_w;
+        canvas_draw_str(canvas, x, 8, "!5V");
+    }
+    if(show_zzz) {
+        x = x + 1 - zzz_w;
+        canvas_draw_str(canvas, x, 8, "ZZZ");
+    }
+
+    int mid_x = 50;
+    if(mid_x + mid_w > badges_left + 1) mid_x = badges_left + 1 - mid_w; /* slide left */
+    if(mid_x < title_right - 1) {
+        /* Tight squeeze with a long title: centre the middle in the free gap */
+        int gap_l = title_right - 1;
+        int gap_r = badges_left + 1;
+        mid_x = gap_l + (gap_r - gap_l - mid_w) / 2;
+        if(mid_x < gap_l) mid_x = gap_l;
+    }
+    canvas_draw_str(canvas, mid_x, 8, mid);
+
     canvas_draw_line(canvas, 0, 10, 127, 10);
 
     draw_biome_backdrop(canvas, app);

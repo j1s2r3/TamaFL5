@@ -1,4 +1,11 @@
-# TamaFL5 v1.1
+# TamaFL5 v1.1.1
+
+**What's new in v1.1.1:**
+
+- The **Flipper battery percentage** is now **always visible** at the far right of the top bar, even when 5V power is off or the pet is asleep.
+- A compact **`!5V`** badge appears just left of the battery percentage whenever the Apex 5's 5V power is off. The `F:NN H:NN` readout slides left only when the badges need the room, so nothing overlaps. While 5V is off, the long Adult names `Pingsprite`, `C5-Seraph` and `Glitchling` are shortened in the top bar to `Ping`, `Seraph` and `Glitch` when needed to fit; `ZZZ` is shown only when it fits beside everything else.
+- **`5V Power: OFF`** now reliably switches off the 5V GPIO output, even if another app or Momentum left it on.
+
 
 **TamaFL5** is an original multi-radio pocket pet for the **Flipper Zero** paired with a **HoneyHoneyTeam Apex 5 V2** add-on board (an ESP32-C5 running ESP32Marauder `v1.21.1`). The pet lives on the radio signals around it: **2.4 GHz Wi-Fi**, **5 GHz Wi-Fi**, **Bluetooth Low Energy (BLE)** and **GPS**. It talks to the Apex 5 over UART and only listens: it "eats" the access points and BLE devices the Apex 5 reports passively, and goes on "GPS Walks" when satellites are in view. It never transmits attacks.
 
@@ -76,7 +83,7 @@ Each kind counts at most once per incident, and its latch only clears once the p
 - **Auto-Bedtime (22:00–06:00):** the pet sleeps overnight by the Flipper's clock.
 - **Auto-Hunt:** when the app is open and the pet is awake and hungry (hunger below 70), it hunts by itself every 90 seconds, alternating Wi-Fi and BLE.
 - **3-page Stats (Up):** **1/3 Vitals** (stage, species, hunger, happiness, health, Care Mistakes, age, generation), **2/3 Radio Diet** (2.4 GHz, 5 GHz, BLE, GPS counts and XP) and **3/3 Field Guide**. Use **Left**/**Right** to change page.
-- **5V power control:** turn the Apex 5's GPIO power off from the menu to save battery while the pet stays on screen. Exiting the app also cuts the 5V GPIO power automatically (if TamaFL5 switched it on).
+- **5V power control:** turn the Apex 5's GPIO power off from the menu to save battery while the pet stays on screen. Since v1.1.1, switching it OFF cuts the 5V GPIO output even if another app or Momentum left it on. Exiting the app also cuts the 5V GPIO power automatically (if TamaFL5 switched it on).
 - **UART Test:** a diagnostics screen that sends raw Marauder commands (`info`, `sniffbeacon`, `sniffbt`, `gpsdata`, `stopscan`).
 
 ## Care, Sickness & Health
@@ -132,7 +139,7 @@ A Baby's health never drops below 1.
 
 ## Flipper Battery
 
-- The Flipper's battery percentage is shown live in the top-right of the home screen (`NN%`, or `NN%+` while charging) and as `Bat NN%` on **Stats page 1**. On the home screen, the `ZZZ` (asleep) and `5V-` (Apex 5 power off) badges take priority over the battery reading.
+- The Flipper's battery percentage is shown live in the top-right of the home screen (`NN%`, or `NN%+` while charging) and as `Bat NN%` on **Stats page 1**. Since v1.1.1 the battery reading is always shown there; a compact `!5V` badge sits just left of it when the Apex 5's 5V power is off, and `ZZZ` is shown beside it while the pet is asleep (when there is room).
 - The battery is checked every 1.5 seconds.
 - If the battery drops to **5%** while **not charging**, TamaFL5 plays a **one-shot beep, vibration and LED alert**, shows *"Battery 5%! Charge!"*, and **saves your pet immediately** so no progress is lost if the Flipper runs out. The alert re-arms once the Flipper is charging or the battery is back above 10%.
 
