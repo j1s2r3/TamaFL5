@@ -114,6 +114,12 @@ typedef struct {
     /* Toast */
     char toast[48];
     uint8_t toast_ticks;
+
+    /* Flipper battery HUD (polled every 1.5 s) */
+    uint8_t batt_pct;
+    bool batt_charging;
+    uint8_t batt_poll_ticks;
+    bool low_batt_alerted;
 } TamaFL5App;
 
 /* ------------------------------------------------------------------ */
@@ -314,6 +320,8 @@ static void save_load(TamaFL5App* app) {
 
     app->dead = tfl5_pet_is_dead(&app->pet);
     app->rtc_hour_cache = rtc_hour_now();
+    app->batt_pct = furi_hal_power_get_pct();
+    app->batt_charging = furi_hal_power_is_charging();
 }
 
 static void save_store(TamaFL5App* app) {
@@ -521,6 +529,7 @@ static void scan_finish(TamaFL5App* app) {
 
     char msg[48];
     bool evolved = false;
+    uint8_t meal_result = TFL5_MEAL_OK;
 
     if(kind == ScanWifi) {
         if(app->scan_buf.found_ap == 0) {
@@ -533,9 +542,11 @@ static void scan_finish(TamaFL5App* app) {
         if(feed > 45) feed = 45;
         uint32_t xp = app->scan_buf.found_24 * 2u + app->scan_buf.found_5g * 6u + app->scan_buf.found_new * 2u;
         if(xp > 35u) xp = 35u;
+        uint8_t hunger_before = p->hunger;
         p->hunger = tfl5_clamp_add(p->hunger, feed);
         p->happiness = tfl5_clamp_add(p->happiness, 8);
-        if(p->sick && p->happiness > 50u) p->happiness = 50u;
+        meal_result = tfl5_register_meal(p, hunger_before);
+        tfl5_cap_sick_happiness(p);
         p->xp += xp;
         if(app->scan_buf.last_name[0]) {
             tfl5_copy_name(p->last_name, sizeof(p->last_name), app->scan_buf.last_name);
@@ -563,9 +574,11 @@ static void scan_finish(TamaFL5App* app) {
         if(feed > 35) feed = 35;
         uint32_t xp = app->scan_buf.found_ble * 2u;
         if(xp > 25u) xp = 25u;
+        uint8_t hunger_before = p->hunger;
         p->hunger = tfl5_clamp_add(p->hunger, feed);
         p->happiness = tfl5_clamp_add(p->happiness, 12);
-        if(p->sick && p->happiness > 50u) p->happiness = 50u;
+        meal_result = tfl5_register_meal(p, hunger_before);
+        tfl5_cap_sick_happiness(p);
         p->xp += xp;
         if(app->scan_buf.last_name[0]) {
             tfl5_copy_name(p->last_name, sizeof(p->last_name), app->scan_buf.last_name);
@@ -592,7 +605,7 @@ static void scan_finish(TamaFL5App* app) {
         p->hunger = tfl5_clamp_add(p->hunger, 20);
         p->happiness = tfl5_clamp_add(p->happiness, 20);
         p->health = tfl5_clamp_add(p->health, 8);
-        if(p->sick && p->happiness > 50u) p->happiness = 50u;
+        tfl5_cap_sick_happiness(p);
         p->xp += xp;
         snprintf(p->last_name, sizeof(p->last_name), "GPS %usat", (unsigned)app->scan_buf.gps_sats);
         evolved = tfl5_check_evolution(p, &app->lineage);
@@ -622,6 +635,9 @@ static void scan_finish(TamaFL5App* app) {
         }
         toast_set(app, msg, 40);
         notify(app, &sequence_blink_green_100, &sequence_success);
+    } else if(meal_result == TFL5_MEAL_TUMMYACHE) {
+        toast_set(app, "Too full! Tummy ache!", 35);
+        notify(app, &sequence_blink_red_100, NULL);
     }
     app->dirty = true;
 }
@@ -692,6 +708,18 @@ static void tick(TamaFL5App* app) {
         uint8_t h = rtc_hour_now();
         if(!tfl5_hour_is_bedtime(h)) app->manual_wake = false;
         app->rtc_hour_cache = h;
+    }
+
+    /* Flipper battery poll every 1.5 s + one-shot low-battery alert */
+    if(++app->batt_poll_ticks >= 15u) {
+        app->batt_poll_ticks = 0;
+        app->batt_pct = furi_hal_power_get_pct();
+        app->batt_charging = furi_hal_power_is_charging();
+        if(tfl5_low_batt_check(&app->low_batt_alerted, app->batt_pct, app->batt_charging)) {
+            notification_message(app->notifications, &sequence_audiovisual_alert);
+            toast_set(app, "Battery 5%! Charge!", 50);
+            save_store(app); /* persist pet progress before the Flipper dies */
+        }
     }
 
     /* Unified 1-minute survival step */
@@ -886,7 +914,7 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
 
     char mid[24];
     if(p->sick) {
-        snprintf(mid, sizeof(mid), "[!] SICK");
+        snprintf(mid, sizeof(mid), p->sick >= 2u ? "[!] SICK!" : "[!] SICK");
     } else if(p->stage == StageEgg) {
         snprintf(mid, sizeof(mid), "Gen %lu", (unsigned long)app->lineage.generation);
     } else {
@@ -894,9 +922,21 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     }
     canvas_draw_str(canvas, 50, 8, mid);
 
-    const char* badge = pet_asleep(app) ? "ZZZ" :
-                        !app->settings.power5v ? "5V-" :
-                        tfl5_field_name(tfl5_dominant_field(p));
+    /* Right badge: battery % (with + while charging). Sleep / 5V-off states
+     * take priority; the radio field is still shown on Stats pages 1 and 2. */
+    char badge[12];
+    if(pet_asleep(app)) {
+        snprintf(badge, sizeof(badge), "ZZZ");
+    } else if(!app->settings.power5v) {
+        snprintf(badge, sizeof(badge), "5V-");
+    } else {
+        snprintf(
+            badge,
+            sizeof(badge),
+            "%u%%%s",
+            (unsigned)app->batt_pct,
+            app->batt_charging ? "+" : "");
+    }
     canvas_draw_str_aligned(canvas, 126, 8, AlignRight, AlignBottom, badge);
     canvas_draw_line(canvas, 0, 10, 127, 10);
 
@@ -950,6 +990,13 @@ static void draw_stats(Canvas* canvas, TamaFL5App* app) {
     canvas_set_font(canvas, FontPrimary);
     if(app->stats_page == 0) {
         canvas_draw_str(canvas, 2, 9, "1/3 VITALS");
+        snprintf(
+            buf,
+            sizeof(buf),
+            "Bat %u%%%s",
+            (unsigned)app->batt_pct,
+            app->batt_charging ? "+" : "");
+        canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, buf);
         canvas_draw_line(canvas, 0, 11, 127, 11);
         canvas_set_font(canvas, FontSecondary);
 
@@ -1165,6 +1212,9 @@ static void menu_select(TamaFL5App* app) {
         if(app->pet.stage == StageEgg || app->dead) {
             toast_set(app, "Hatch egg first!", 20);
             app->view = ViewMain;
+        } else if(app->pet.sick) {
+            toast_set(app, "Too sick to play!", 25);
+            app->view = ViewMain;
         } else {
             app->resting = false;
             tfl5_game_start(&app->game, furi_hal_random_get());
@@ -1187,13 +1237,19 @@ static void menu_select(TamaFL5App* app) {
         app->view = ViewMain;
         break;
     case 3: /* Medicine */
-        if(tfl5_give_medicine(&app->pet)) {
+        uint8_t med = tfl5_give_medicine(&app->pet);
+        if(med == Tfl5MedCured) {
             app->happy_ticks = 20;
-            toast_set(app, "Cured! +20 Health", 25);
+            toast_set(app, "All better! +15 HP", 25);
             notify(app, &sequence_blink_green_100, &sequence_success);
             app->dirty = true;
+        } else if(med == Tfl5MedNeedsMore) {
+            app->happy_ticks = 10;
+            toast_set(app, "1 more dose needed!", 30);
+            notify(app, &sequence_blink_cyan_100, NULL);
+            app->dirty = true;
         } else {
-            toast_set(app, "Pet is healthy!", 20);
+            toast_set(app, "Not sick!", 20);
         }
         app->view = ViewMain;
         break;

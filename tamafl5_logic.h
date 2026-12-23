@@ -17,6 +17,7 @@
 #define TFL5_TICK_MS         100u
 #define TFL5_EGG_HATCH_TICKS 450u /* 45.0 s auto-hatch */
 #define TFL5_OFFLINE_CAP_MIN 2880u /* 48 hours */
+#define TFL5_CM_LEGACY_V1 (1u << 7) /* set on every v1.1 save (0 in v1.0 saves) */
 #define TFL5_MAX_SEEN        64u
 #define TFL5_BSSID_RING      32u
 #define TFL5_LINE_MAX        128u
@@ -94,14 +95,14 @@ typedef struct {
     uint8_t stage;     /* Tfl5Stage */
     uint8_t species;   /* Tfl5Species (locked at StageAdult) */
     uint8_t poop_count;      /* 0..3 */
-    uint8_t sick;            /* 0 or 1 */
+    uint8_t sick;            /* 0 = healthy, 1 = mild, 2 = severe */
     uint8_t care_mistakes;   /* 0..255 */
-    uint8_t mess_minutes;    /* awake minutes with 3 poops */
-    uint8_t neglect_minutes; /* awake minutes with hunger < 10 */
+    uint8_t mess_minutes;    /* awake minutes with >= 2 poops */
+    uint8_t neglect_minutes; /* awake minutes with hunger==0 or happiness==0 */
     uint8_t sick_minutes;    /* awake minutes while sick */
-    uint8_t cm_flags;        /* bit0: hunger0, bit1: poop3, bit2: sick */
+    uint8_t cm_flags;        /* bit0 hunger0, bit1 poop>=2, bit2 sick, bit3 happy0, bit7 migrated */
     uint16_t egg_ticks;      /* 0..450 (100 ms ticks open as egg) */
-    uint16_t feeds_since_poop;
+    uint16_t feeds_since_poop; /* packed care timers (see TFL5_CARE_* below) */
     uint32_t xp;
     uint32_t age_minutes;
     uint32_t awake_min_acc;
@@ -265,6 +266,7 @@ static inline void tfl5_pet_defaults(Tfl5Pet* p) {
     p->health = 100;
     p->stage = StageEgg;
     p->species = SpeciesNone;
+    p->cm_flags = TFL5_CM_LEGACY_V1; /* fresh pets are already v1.1 format */
 }
 
 static inline void tfl5_lineage_defaults(Tfl5Lineage* l) {
@@ -398,99 +400,235 @@ static inline bool tfl5_check_evolution(Tfl5Pet* p, Tfl5Lineage* l) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Unified Survival Math (used by BOTH live ticks and offline catchup) */
+/* Authentic Tamagotchi Care Engine v1.1                               */
+/* (used by BOTH live ticks and offline catch-up)                      */
 /* ------------------------------------------------------------------ */
 
+/* Care Mistake latches (cm_flags): one count per incident, cleared only
+ * when the underlying problem is fully resolved. */
 #define TFL5_CM_HUNGER (1u << 0)
 #define TFL5_CM_POOP   (1u << 1)
 #define TFL5_CM_SICK   (1u << 2)
+#define TFL5_CM_HAPPY  (1u << 3)
+
+/* feeds_since_poop (uint16_t) is a packed care-timer word so the save file
+ * stays byte-identical in layout (no new fields, the existing save survives):
+ *   bits  0..3  meals since last poop        (0..15)
+ *   bits  4..5  overfeed streak             (0..3)
+ *   bits  6..10 awake minutes at hunger==0  (0..31, care-mistake window)
+ *   bits 11..15 awake minutes at happy==0   (0..31, care-mistake window) */
+#define TFL5_CARE_MEALS_MASK 0x000Fu
+#define TFL5_CARE_OVER_SHIFT 4u
+#define TFL5_CARE_OVER_MASK  0x0030u
+#define TFL5_CARE_HMIN_SHIFT 6u
+#define TFL5_CARE_HMIN_MASK  0x07C0u
+#define TFL5_CARE_PMIN_SHIFT 11u
+#define TFL5_CARE_PMIN_MASK  0xF800u
+
+static inline uint8_t tfl5_meals_since_poop(const Tfl5Pet* p) {
+    return (uint8_t)(p->feeds_since_poop & TFL5_CARE_MEALS_MASK);
+}
+static inline uint8_t tfl5_overfeed_streak(const Tfl5Pet* p) {
+    return (uint8_t)((p->feeds_since_poop & TFL5_CARE_OVER_MASK) >> TFL5_CARE_OVER_SHIFT);
+}
+static inline uint8_t tfl5_hunger0_minutes(const Tfl5Pet* p) {
+    return (uint8_t)((p->feeds_since_poop & TFL5_CARE_HMIN_MASK) >> TFL5_CARE_HMIN_SHIFT);
+}
+static inline uint8_t tfl5_happy0_minutes(const Tfl5Pet* p) {
+    return (uint8_t)((p->feeds_since_poop & TFL5_CARE_PMIN_MASK) >> TFL5_CARE_PMIN_SHIFT);
+}
+static inline void tfl5_set_meals_since_poop(Tfl5Pet* p, uint8_t v) {
+    if(v > 15u) v = 15u;
+    p->feeds_since_poop = (uint16_t)((p->feeds_since_poop & ~TFL5_CARE_MEALS_MASK) | v);
+}
+static inline void tfl5_set_overfeed_streak(Tfl5Pet* p, uint8_t v) {
+    if(v > 3u) v = 3u;
+    p->feeds_since_poop = (uint16_t)((p->feeds_since_poop & ~TFL5_CARE_OVER_MASK) |
+                                    ((uint16_t)v << TFL5_CARE_OVER_SHIFT));
+}
+static inline void tfl5_set_hunger0_minutes(Tfl5Pet* p, uint8_t v) {
+    if(v > 31u) v = 31u;
+    p->feeds_since_poop = (uint16_t)((p->feeds_since_poop & ~TFL5_CARE_HMIN_MASK) |
+                                    ((uint16_t)v << TFL5_CARE_HMIN_SHIFT));
+}
+static inline void tfl5_set_happy0_minutes(Tfl5Pet* p, uint8_t v) {
+    if(v > 31u) v = 31u;
+    p->feeds_since_poop = (uint16_t)((p->feeds_since_poop & ~TFL5_CARE_PMIN_MASK) |
+                                    ((uint16_t)v << TFL5_CARE_PMIN_SHIFT));
+}
+
+/* Stage-scaled care tables (Tamagotchi: babies are needy, adults calmer) */
+static inline uint32_t tfl5_poop_interval_min(uint8_t stage) {
+    if(stage == StageBaby) return 25u;
+    if(stage == StageKid || stage == StageYoung) return 90u;
+    return 150u;
+}
+static inline uint8_t tfl5_poop_meal_threshold(uint8_t stage) {
+    if(stage == StageBaby) return 2u;
+    if(stage == StageKid || stage == StageYoung) return 3u;
+    return 4u;
+}
+static inline uint32_t tfl5_hunger_decay_min(uint8_t stage) {
+    if(stage == StageBaby) return 10u;
+    if(stage == StageKid || stage == StageYoung) return 18u;
+    return 24u;
+}
+static inline uint32_t tfl5_happy_decay_min(uint8_t stage) {
+    if(stage == StageBaby) return 12u;
+    if(stage == StageKid || stage == StageYoung) return 25u;
+    return 30u;
+}
+
+static inline void tfl5_cap_sick_happiness(Tfl5Pet* p) {
+    if(p->sick && p->happiness > 50u) p->happiness = 50u;
+}
+
+static inline void tfl5_add_care_mistake(Tfl5Pet* p) {
+    if(p->stage >= StageYoung && p->care_mistakes < 255u) p->care_mistakes++;
+}
+
+static inline void tfl5_lose_health(Tfl5Pet* p, uint8_t amount) {
+    p->health = (p->health > amount) ? (uint8_t)(p->health - amount) : 0u;
+    if(p->stage == StageBaby && p->health == 0u) p->health = 1u; /* Baby is death-proof */
+}
+
+/* v1.0 -> v1.1 save migration.
+ * Layout is unchanged; only the meaning of a few counters changed.
+ * Detected by cm_flags bit7 (always 0 in v1.0 saves, which only used bits 0..2). */
+static inline void tfl5_migrate_care_v1(Tfl5Pet* p) {
+    if(p->cm_flags & TFL5_CM_LEGACY_V1) return;
+    p->mess_minutes = 0;    /* v1.0 counted minutes at 3 poops; v1.1 counts at >=2 */
+    p->neglect_minutes = 0; /* v1.0 counted hunger<10; v1.1 counts hunger==0 || happy==0 */
+    p->sick_minutes = 0;
+    p->feeds_since_poop = 0;
+    /* v1.0 latched poop care mistakes at 3 poops; v1.1 latches at >=2 and clears at 0 */
+    if(p->poop_count < 2u) p->cm_flags &= (uint8_t)~TFL5_CM_POOP;
+    p->cm_flags = (uint8_t)((p->cm_flags & 0x0Fu) | TFL5_CM_LEGACY_V1);
+}
 
 static inline void tfl5_step_minute(Tfl5Pet* p, Tfl5Lineage* l, bool sleeping) {
     if(p->stage == StageEgg || tfl5_pet_is_dead(p)) return;
+    tfl5_migrate_care_v1(p);
 
     if(p->age_minutes < 0xFFFFFFFFu) p->age_minutes++;
     tfl5_records_update(p, l);
 
     if(sleeping) {
-        /* Sleep freezes poop, sickness onset, and care mistakes! */
+        /* Sleep / Auto-Bedtime: poop, sickness onset, sickness drain and care
+         * mistakes are all frozen. */
         p->sleep_min_acc++;
+        tfl5_set_overfeed_streak(p, 0);
         if((p->sleep_min_acc % 45u) == 0u && p->hunger > 10u) {
-            p->hunger--; /* Clamped to >= 10 while sleeping: never starves overnight! */
+            p->hunger--; /* clamped >= 10: never starves in its sleep */
         }
-        if((p->sleep_min_acc % 20u) == 0u && !p->sick && p->health < 100u) {
-            p->health++;
+        if((p->sleep_min_acc % 20u) == 0u && !p->sick && p->hunger >= 20u && p->health < 100u) {
+            p->health++; /* natural sleep healing (only if not sick and not hungry) */
         }
+        tfl5_cap_sick_happiness(p);
         return;
     }
 
-    /* Awake minute */
+    /* ---------------- Awake minute ---------------- */
     p->awake_min_acc++;
+    const uint32_t aw = p->awake_min_acc;
 
-    /* Hunger: -1 every 20 awake min (3/hr) */
-    if((p->awake_min_acc % 20u) == 0u && p->hunger > 0u) {
+    /* Stage-scaled hunger decay */
+    if((aw % tfl5_hunger_decay_min(p->stage)) == 0u && p->hunger > 0u) {
         p->hunger--;
+        if(p->hunger < 100u) tfl5_set_overfeed_streak(p, 0);
     }
-    /* Happiness: -1 every 30 awake min (2/hr) */
-    if((p->awake_min_acc % 30u) == 0u && p->happiness > 0u) {
+    /* Stage-scaled happiness decay + messy-room mood penalty */
+    if((aw % tfl5_happy_decay_min(p->stage)) == 0u && p->happiness > 0u) {
         p->happiness--;
     }
-    /* Poop: +1 every 240 awake min (4 awake hr), max 3 */
-    if((p->awake_min_acc % 240u) == 0u && p->poop_count < 3u) {
+    if(p->poop_count > 0u && (aw % 20u) == 0u && p->happiness > 0u) {
+        p->happiness--;
+    }
+
+    /* Time-driven poop, scaled by stage */
+    if((aw % tfl5_poop_interval_min(p->stage)) == 0u && p->poop_count < 3u) {
         p->poop_count++;
     }
 
-    /* Hunger == 0 neglect */
-    if(p->hunger == 0u) {
-        if(p->stage >= StageYoung && !(p->cm_flags & TFL5_CM_HUNGER)) {
-            if(p->care_mistakes < 255u) p->care_mistakes++;
-            p->cm_flags |= TFL5_CM_HUNGER;
-        }
-        if((p->awake_min_acc % 30u) == 0u) {
-            if(p->health > 0u) p->health--;
-            if(p->stage == StageBaby && p->health == 0u) p->health = 1u;
-        }
-    } else {
-        p->cm_flags &= (uint8_t)(~TFL5_CM_HUNGER);
-    }
-
-    /* Low hunger (< 10) for > 90 awake min -> sickness */
-    if(p->hunger < 10u) {
-        if(p->neglect_minutes < 250u) p->neglect_minutes++;
-        if(!p->sick && p->neglect_minutes > 90u) {
+    /* ---- Dirty room ---- */
+    if(p->poop_count >= 2u) {
+        if(p->mess_minutes < 250u) p->mess_minutes++;
+        if(p->sick == 0u &&
+           (p->mess_minutes >= 60u || (p->poop_count >= 3u && p->mess_minutes >= 20u))) {
             p->sick = 1u;
         }
+        if(p->poop_count >= 3u && p->sick == 1u && p->sick_minutes > 45u) {
+            p->sick = 2u;
+        }
+    } else {
+        p->mess_minutes = 0u;
+    }
+    if(p->poop_count == 0u) p->cm_flags &= (uint8_t)~TFL5_CM_POOP;
+
+    /* ---- Starvation / depression neglect ---- */
+    if(p->hunger == 0u || p->happiness == 0u) {
+        if(p->neglect_minutes < 250u) p->neglect_minutes++;
+        if(p->sick == 0u && p->neglect_minutes >= 45u) p->sick = 1u;
+        if(p->sick == 1u && p->neglect_minutes >= 90u) p->sick = 2u;
     } else {
         p->neglect_minutes = 0u;
     }
 
-    /* 3 poops -> sickness + care mistake if uncleaned > 60 awake min */
-    if(p->poop_count >= 3u) {
-        if(p->mess_minutes < 250u) p->mess_minutes++;
-        if(!p->sick) p->sick = 1u;
-        if(p->mess_minutes > 60u && p->stage >= StageYoung && !(p->cm_flags & TFL5_CM_POOP)) {
-            if(p->care_mistakes < 255u) p->care_mistakes++;
-            p->cm_flags |= TFL5_CM_POOP;
+    /* ---- Care mistakes: 30-minute call window, latched once per incident ---- */
+    if(p->hunger == 0u) {
+        uint8_t m = tfl5_hunger0_minutes(p);
+        if(m < 31u) m++;
+        tfl5_set_hunger0_minutes(p, m);
+        if(m > 30u && !(p->cm_flags & TFL5_CM_HUNGER)) {
+            tfl5_add_care_mistake(p);
+            p->cm_flags |= TFL5_CM_HUNGER;
         }
     } else {
-        p->mess_minutes = 0u;
-        p->cm_flags &= (uint8_t)(~TFL5_CM_POOP);
+        tfl5_set_hunger0_minutes(p, 0);
+        p->cm_flags &= (uint8_t)~TFL5_CM_HUNGER;
+    }
+    if(p->happiness == 0u) {
+        uint8_t m = tfl5_happy0_minutes(p);
+        if(m < 31u) m++;
+        tfl5_set_happy0_minutes(p, m);
+        if(m > 30u && !(p->cm_flags & TFL5_CM_HAPPY)) {
+            tfl5_add_care_mistake(p);
+            p->cm_flags |= TFL5_CM_HAPPY;
+        }
+    } else {
+        tfl5_set_happy0_minutes(p, 0);
+        p->cm_flags &= (uint8_t)~TFL5_CM_HAPPY;
+    }
+    if(p->poop_count >= 2u && p->mess_minutes > 30u && !(p->cm_flags & TFL5_CM_POOP)) {
+        tfl5_add_care_mistake(p);
+        p->cm_flags |= TFL5_CM_POOP;
     }
 
-    /* Sickness handling */
+    /* ---- Sickness ---- */
     if(p->sick) {
         if(p->sick_minutes < 250u) p->sick_minutes++;
-        if(p->happiness > 50u) p->happiness = 50u;
-        if(p->sick_minutes > 60u && p->stage >= StageYoung && !(p->cm_flags & TFL5_CM_SICK)) {
-            if(p->care_mistakes < 255u) p->care_mistakes++;
+        if(p->sick_minutes > 30u && !(p->cm_flags & TFL5_CM_SICK)) {
+            tfl5_add_care_mistake(p);
             p->cm_flags |= TFL5_CM_SICK;
-        }
-        if((p->awake_min_acc % 30u) == 0u) {
-            if(p->health > 0u) p->health--;
-            if(p->stage == StageBaby && p->health == 0u) p->health = 1u;
         }
     } else {
         p->sick_minutes = 0u;
-        p->cm_flags &= (uint8_t)(~TFL5_CM_SICK);
+        p->cm_flags &= (uint8_t)~TFL5_CM_SICK;
+    }
+    tfl5_cap_sick_happiness(p);
+
+    /* ---- Health drain (awake only) ---- */
+    uint8_t drain = 0u;
+    if(p->hunger == 0u && (aw % 20u) == 0u) drain++;
+    if(p->happiness == 0u && (aw % 40u) == 0u) drain++;
+    if(p->sick == 1u && (aw % 15u) == 0u) drain++;
+    if(p->sick >= 2u && (aw % 10u) == 0u) drain++;
+    if(drain) tfl5_lose_health(p, drain);
+
+    /* ---- Well-cared-for natural recovery ---- */
+    if((aw % 30u) == 0u && !p->sick && p->poop_count == 0u && p->hunger >= 60u &&
+       p->happiness >= 60u && p->health < 100u) {
+        p->health++;
     }
 }
 
@@ -504,6 +642,7 @@ static inline void tfl5_offline_catch_up(
     uint8_t start_hour,
     uint8_t start_min) {
     if(elapsed_min == 0 || p->stage == StageEgg || tfl5_pet_is_dead(p)) return;
+    tfl5_migrate_care_v1(p);
     uint32_t sim = elapsed_min > TFL5_OFFLINE_CAP_MIN ? TFL5_OFFLINE_CAP_MIN : elapsed_min;
     uint32_t start_m = (uint32_t)start_hour * 60u + (uint32_t)start_min;
     bool manual_sleep = l->sleeping != 0;
@@ -516,26 +655,105 @@ static inline void tfl5_offline_catch_up(
     }
 }
 
-/* Cure sickness cleanly (+20 health) */
-static inline bool tfl5_give_medicine(Tfl5Pet* p) {
-    if(p->stage == StageEgg || tfl5_pet_is_dead(p) || !p->sick) return false;
-    p->sick = 0;
+/* Register one successful meal (Wi-Fi / BLE feed scan).
+ * hunger_before = hunger BEFORE the meal was added.
+ * Returns: 0 = normal meal, 1 = meal made it poop, 2 = tummy ache (overfed 3x). */
+#define TFL5_MEAL_OK        0u
+#define TFL5_MEAL_POOPED    1u
+#define TFL5_MEAL_TUMMYACHE 2u
+
+static inline uint8_t tfl5_register_meal(Tfl5Pet* p, uint8_t hunger_before) {
+    if(p->stage == StageEgg || tfl5_pet_is_dead(p)) return TFL5_MEAL_OK;
+    tfl5_migrate_care_v1(p);
+    uint8_t result = TFL5_MEAL_OK;
+
+    /* Overfeeding: fed while already completely full */
+    if(hunger_before >= 100u) {
+        uint8_t streak = (uint8_t)(tfl5_overfeed_streak(p) + 1u);
+        if(streak >= 3u) {
+            if(p->sick == 0u) {
+                p->sick = 1u;
+                result = TFL5_MEAL_TUMMYACHE;
+            }
+            streak = 0u;
+        }
+        tfl5_set_overfeed_streak(p, streak);
+    } else {
+        tfl5_set_overfeed_streak(p, 0);
+    }
+
+    /* Meal-driven poop */
+    uint8_t meals = (uint8_t)(tfl5_meals_since_poop(p) + 1u);
+    if(meals >= tfl5_poop_meal_threshold(p->stage)) {
+        meals = 0u;
+        if(p->poop_count < 3u) {
+            p->poop_count++;
+            if(result == TFL5_MEAL_OK) result = TFL5_MEAL_POOPED;
+        }
+    }
+    tfl5_set_meals_since_poop(p, meals);
+
+    if(p->hunger > 0u) {
+        tfl5_set_hunger0_minutes(p, 0);
+        p->cm_flags &= (uint8_t)~TFL5_CM_HUNGER;
+    }
+    tfl5_cap_sick_happiness(p);
+    return result;
+}
+
+typedef enum {
+    Tfl5MedNotSick = 0,
+    Tfl5MedNeedsMore = 1,
+    Tfl5MedCured = 2,
+} Tfl5MedResult;
+
+/* Authentic medicine: refuses when healthy; each dose lowers sickness by one
+ * level and restores +15 Health. Severe (2) needs two doses. */
+static inline uint8_t tfl5_give_medicine(Tfl5Pet* p) {
+    if(p->stage == StageEgg || tfl5_pet_is_dead(p) || p->sick == 0u) return Tfl5MedNotSick;
+    tfl5_migrate_care_v1(p);
+    p->sick--;
+    p->health = tfl5_clamp_add(p->health, 15);
+    if(p->sick > 0u) {
+        return Tfl5MedNeedsMore;
+    }
     p->sick_minutes = 0;
-    p->neglect_minutes = 0;
-    p->cm_flags &= (uint8_t)(~TFL5_CM_SICK);
-    p->health = tfl5_clamp_add(p->health, 20);
-    return true;
+    p->cm_flags &= (uint8_t)~TFL5_CM_SICK;
+    p->happiness = tfl5_clamp_add(p->happiness, 10);
+    return Tfl5MedCured;
 }
 
 /* Clean all poops (+10 happiness) */
 static inline bool tfl5_clean_poop(Tfl5Pet* p) {
     if(p->stage == StageEgg || tfl5_pet_is_dead(p) || p->poop_count == 0) return false;
+    tfl5_migrate_care_v1(p);
     p->poop_count = 0;
     p->mess_minutes = 0;
-    p->cm_flags &= (uint8_t)(~TFL5_CM_POOP);
+    p->cm_flags &= (uint8_t)~TFL5_CM_POOP;
     p->happiness = tfl5_clamp_add(p->happiness, 10);
-    if(p->sick && p->happiness > 50u) p->happiness = 50u;
+    tfl5_cap_sick_happiness(p);
     return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Flipper battery: one-shot low-battery alert latch                    */
+/* ------------------------------------------------------------------ */
+
+#define TFL5_LOW_BATT_PCT   5u
+#define TFL5_LOW_BATT_RESET 10u
+
+/* Returns true exactly once per discharge cycle: when pct <= 5 and not
+ * charging and not yet alerted. The latch clears once pct > 10 or charging. */
+static inline bool tfl5_low_batt_check(bool* alerted, uint8_t pct, bool charging) {
+    if(pct > TFL5_LOW_BATT_RESET || charging) {
+        *alerted = false;
+        return false;
+    }
+    if(pct <= TFL5_LOW_BATT_PCT && !*alerted) {
+        *alerted = true;
+        return true;
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -558,6 +776,7 @@ static inline void tfl5_save_pack(
     sf->lineage.last_seen_ts = now_ts;
     sf->lineage.sleeping = sleeping ? 1u : 0u;
     sf->settings = *s;
+    sf->pet.cm_flags |= TFL5_CM_LEGACY_V1; /* mark as v1.1 care format */
     sf->checksum = tfl5_checksum(sf, sizeof(Tfl5SaveFile) - sizeof(uint32_t));
 }
 
@@ -578,7 +797,8 @@ static inline bool tfl5_save_unpack(
     if(p->stage > StageElder) p->stage = StageBaby;
     if(p->species > SpeciesGlitchling) p->species = SpeciesNone;
     if(p->poop_count > 3u) p->poop_count = 3u;
-    p->sick = p->sick ? 1u : 0u;
+    if(p->sick > 2u) p->sick = 2u;
+    tfl5_migrate_care_v1(p);
     if(l->generation == 0u) l->generation = 1u;
     if(l->bssid_ring_idx >= TFL5_BSSID_RING) l->bssid_ring_idx = 0u;
     return true;

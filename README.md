@@ -1,8 +1,14 @@
-# TamaFL5 v1.0
+# TamaFL5 v1.1
 
 **TamaFL5** is an original multi-radio pocket pet for the **Flipper Zero** paired with a **HoneyHoneyTeam Apex 5 V2** add-on board (an ESP32-C5 running ESP32Marauder `v1.21.1`). The pet lives on the radio signals around it: **2.4 GHz Wi-Fi**, **5 GHz Wi-Fi**, **Bluetooth Low Energy (BLE)** and **GPS**. It talks to the Apex 5 over UART and only listens: it "eats" the access points and BLE devices the Apex 5 reports passively, and goes on "GPS Walks" when satellites are in view. It never transmits attacks.
 
 v1.0 is a ground-up overhaul: new name, new original pixel-art sprites, a six-stage lifecycle inspired by the care-and-branching structure of modern Tamagotchi games such as *Tamagotchi Paradise*, four radio "fields" (biomes), a built-in mini-game, and fairer survival rules.
+
+**What's new in v1.1:**
+
+- An authentic Tamagotchi-style care engine: poops that depend on life stage and meals, real sickness triggers, 1–2 dose Medicine, interconnected health, and 30-minute Care Mistake windows (see [Care, Sickness & Health](#care-sickness--health)).
+- A live **Flipper battery percentage** on screen, plus a one-shot low-battery alert at 5% (see [Flipper Battery](#flipper-battery)).
+- v1.0 saves are upgraded automatically; the save-file layout is unchanged, so an existing pet carries over.
 
 ## The Four Apex 5 Radio Fields
 
@@ -41,7 +47,14 @@ Because 5 GHz networks and GPS fixes are rarer than 2.4 GHz and BLE, each 5 GHz 
 
 ### Care Mistakes
 
-From the **Young** stage onward, a Care Mistake is counted when the pet is left starving (hunger at 0), when 3 poops are left uncleaned for over an hour, or when sickness is left untreated for over an hour. Each kind counts at most once per episode.
+From the **Young** stage onward, Care Mistakes are counted. Like a real Tamagotchi, the pet gives you a **30-minute window** to answer its call before a mistake is counted. A Care Mistake is counted when:
+
+- hunger stays at 0 for more than 30 awake minutes;
+- happiness stays at 0 for more than 30 awake minutes;
+- 2 or more poops are left uncleaned for more than 30 awake minutes;
+- sickness is left untreated for more than 30 awake minutes.
+
+Each kind counts at most once per incident, and its latch only clears once the problem is fully fixed (for example, all poops cleaned). Care Mistakes are frozen while the pet sleeps, and 3 or more lead to the **Glitchling** Adult form.
 
 ### Field Guide and generations
 
@@ -55,16 +68,73 @@ From the **Young** stage onward, a Care Mistake is counted when the pet is left 
 - **BLE hunts (8.5 s):** runs Marauder's BLE scan and handles headless Marauder builds, which print BLE devices glued together without line breaks.
 - **GPS Walks (4.5 s):** reads NMEA data (`gpsdata`) from the Apex 5's GPS and rewards satellites in view or a fix.
 - **Signal Catch mini-game (15 s):** **OK → Play**. Move **Left**/**Right** to catch falling signal packets. Press **Back** to finish; a score above zero earns +15 to +25 happiness and +5 XP. Handy for cheering the pet up indoors.
-- **Tamagotchi care:** hunger, happiness and health; poops to clean; sickness and medicine; manual Sleep/Wake.
+- **Tamagotchi care:** hunger, happiness and health; stage- and meal-driven poops to clean; mild and severe sickness with 1–2 dose medicine; manual Sleep/Wake (details below).
 - **Fair survival rules:**
-  - Awake: hunger drops about 3 per hour, happiness about 2 per hour, and a poop appears about every 4 awake hours.
-  - Asleep (tucked in with **Down**, or Auto-Bedtime): poops, sickness and Care Mistakes are frozen, hunger only drops about 1 every 45 minutes and never below 10 (so the pet cannot starve overnight), and health recovers.
-  - Offline catch-up: when you reopen the app, the pet catches up using the Flipper's real-time clock, up to 48 hours.
+  - Awake decay is scaled by stage: a needy Baby loses hunger fastest, while Adults and Elders are calmer (see the table below).
+  - Asleep (tucked in with **Down**, or Auto-Bedtime): poops, sickness onset, sickness drain and Care Mistakes are frozen, hunger only drops slowly and never below 10 (so the pet cannot starve overnight), and health recovers (+1 every 20 minutes, if not sick and hunger is at least 20).
+  - Offline catch-up: when you reopen the app, the pet catches up using the Flipper's real-time clock, up to 48 hours, using the same rules as live play.
 - **Auto-Bedtime (22:00–06:00):** the pet sleeps overnight by the Flipper's clock.
 - **Auto-Hunt:** when the app is open and the pet is awake and hungry (hunger below 70), it hunts by itself every 90 seconds, alternating Wi-Fi and BLE.
 - **3-page Stats (Up):** **1/3 Vitals** (stage, species, hunger, happiness, health, Care Mistakes, age, generation), **2/3 Radio Diet** (2.4 GHz, 5 GHz, BLE, GPS counts and XP) and **3/3 Field Guide**. Use **Left**/**Right** to change page.
 - **5V power control:** turn the Apex 5's GPIO power off from the menu to save battery while the pet stays on screen. Exiting the app also cuts the 5V GPIO power automatically (if TamaFL5 switched it on).
 - **UART Test:** a diagnostics screen that sends raw Marauder commands (`info`, `sniffbeacon`, `sniffbt`, `gpsdata`, `stopscan`).
+
+## Care, Sickness & Health
+
+### Poops
+
+Poops depend on **life stage** and **meals**, like a real Tamagotchi, and stop while the pet is asleep.
+
+| Stage | Time-driven poop | Meal-driven poop |
+| --- | --- | --- |
+| **Baby** | every 25 awake minutes | after 2 successful feeding scans |
+| **Kid / Young** | every 90 awake minutes | after 3 successful feeding scans |
+| **Adult / Elder** | every 150 awake minutes | after 4 successful feeding scans |
+
+Up to 3 poops can pile up in the room. Clean them with **OK → Clean Room**. A messy room also lowers happiness (an extra −1 every 20 awake minutes while any poop is on the floor).
+
+### Decay by stage (awake)
+
+| Stage | Hunger | Happiness |
+| --- | --- | --- |
+| **Baby** | −1 every 10 min | −1 every 12 min |
+| **Kid / Young** | −1 every 18 min | −1 every 25 min |
+| **Adult / Elder** | −1 every 24 min | −1 every 30 min |
+
+### Sickness
+
+The pet gets **mildly sick** when:
+
+- **Dirty room:** 2 or more poops are left for 60 awake minutes, or 3 poops are left for 20 awake minutes. If 3 poops stay and the pet has been sick for more than 45 minutes, it becomes **severely sick**.
+- **Neglect:** hunger stays at 0, or happiness stays at 0, for 45 awake minutes. After 90 minutes this becomes **severe**.
+- **Overfeeding:** the pet is fed 3 times in a row while already at 100 hunger (*"Too full! Tummy ache!"*).
+
+While sick, a skull blinks on screen and the top bar shows `[!] SICK` (mild) or `[!] SICK!` (severe). Happiness is capped at 50, and **OK → Play** is refused (*"Too sick to play!"*). Sickness only starts and gets worse while the pet is awake.
+
+### Medicine
+
+**OK → Medicine** refuses when the pet is healthy (*"Not sick!"*). Each dose lowers sickness by one level and restores **+15 health**: mild sickness needs **1 dose**, severe sickness needs **2 doses** (*"1 more dose needed!"*). When fully cured, the pet also gains **+10 happiness** (*"All better! +15 HP"*).
+
+### Health
+
+Health links all the other stats together (awake only):
+
+| Situation | Health change |
+| --- | --- |
+| Hunger at 0 | −1 every 20 min |
+| Happiness at 0 | −1 every 40 min |
+| Mildly sick | −1 every 15 min |
+| Severely sick | −1 every 10 min |
+| Well cared for (not sick, no poops, hunger ≥ 60, happiness ≥ 60) | +1 every 30 min |
+| Asleep (not sick, hunger ≥ 20) | +1 every 20 min |
+
+A Baby's health never drops below 1.
+
+## Flipper Battery
+
+- The Flipper's battery percentage is shown live in the top-right of the home screen (`NN%`, or `NN%+` while charging) and as `Bat NN%` on **Stats page 1**. On the home screen, the `ZZZ` (asleep) and `5V-` (Apex 5 power off) badges take priority over the battery reading.
+- The battery is checked every 1.5 seconds.
+- If the battery drops to **5%** while **not charging**, TamaFL5 plays a **one-shot beep, vibration and LED alert**, shows *"Battery 5%! Charge!"*, and **saves your pet immediately** so no progress is lost if the Flipper runs out. The alert re-arms once the Flipper is charging or the battery is back above 10%.
 
 ## Requirements
 
@@ -132,7 +202,7 @@ Your pet's progress is saved in `/ext/apps_data/tamafl5/save.bin`.
 | File | Purpose |
 | --- | --- |
 | `tamafl5.c` | App entry point, screens, input handling, UART and scanning |
-| `tamafl5_logic.h` | Lifecycle, evolution, care, survival and save logic |
+| `tamafl5_logic.h` | Lifecycle, evolution, care engine, sickness, health, battery alert and save logic |
 | `tamafl5_sprites.h` | Original pixel-art sprites |
 | `application.fam` | Flipper app manifest |
 | `make_icon.py` | Recreates the `tamafl5_10px.png` app icon |
