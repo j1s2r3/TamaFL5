@@ -9,5 +9,5 @@ App(
     fap_icon="tamafl5_10px.png",
     fap_description="TamaFL5 — Multi-radio pocket pet for Flipper Zero + Apex 5",
     fap_author="JSRoos",
-    fap_version="1.1.3",
+    fap_version="1.1.4",
 )

@@ -1,4 +1,11 @@
-# TamaFL5 v1.1.3
+# TamaFL5 v1.1.4
+
+**What's new in v1.1.4: top bar spacing fix**
+
+- Fixed the top bar overlap seen in v1.1.3, where `H:100`, the `5VA` badge and the battery percentage could touch. Earlier versions let neighbouring texts share 1 pixel of width, assuming each character ended in a blank column, but characters like `0`, `A` and `%` fill that column.
+- The top bar is now laid out from the right with a guaranteed gap of at least 3 pixels between every element: battery percentage, then the `!5V` / `5VA` badge, then `ZZZ` while asleep.
+- If the middle text (`F:100 H:100`) does not fit with those gaps, it is first shown without colons (`F100 H100`). If it still does not fit, a long Adult name is shortened (`Ping`, `Seraph`, `Glitch`, `Volt`, `Strat`, `Orbi`), and as a last resort the stats are shown as `100/100`. `ZZZ` is only drawn when everything still fits beside it.
+- Checked against the real Flipper `FontSecondary` character widths for every combination of title, stats, badge, battery value and sleep state: the smallest gap is 4 pixels.
 
 **What's new in v1.1.3: Smart 5V Auto**
 

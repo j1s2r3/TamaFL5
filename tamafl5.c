@@ -1046,17 +1046,23 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
         snprintf(mid, sizeof(mid), "F:%u H:%u", (unsigned)p->hunger, (unsigned)p->happiness);
     }
 
-    /* Right side: Flipper battery % (with + while charging) is ALWAYS shown,
-     * right-aligned at x=126. When 5V is off, a compact "!5V" badge (or "5VA" in
-     * Auto mode) sits just left of it; while asleep "ZZZ" sits left of that. The middle text
-     * (F:NN H:NN / [!] SICK / Gen N) keeps its usual x=50 position and only
-     * slides when the badges need the room.
-     * Every FontSecondary glyph ends with a 1px blank column, so two strings
-     * may overlap by 1px of advance without any pixels colliding. Fit rule:
-     * title + middle must fit in the space left of the badges, allowing that
-     * 1px at each boundary. If a long species name would not fit, the top bar
-     * falls back to a short species label (Ping / Seraph / Glitch), and "ZZZ"
-     * is only drawn when everything still fits (the sleeping sprite shows it). */
+    /* Right side: Flipper battery % (with + while charging) is ALWAYS shown.
+     * v1.1.4 layout: every neighbouring element keeps at least 3 px of clear
+     * background. Positions below are "advance" edges: a string drawn
+     * AlignRight at X occupies [X - w, X), one drawn AlignLeft at X occupies
+     * [X, X + w), where w = canvas_string_width. (v1.1.1-v1.1.3 let strings
+     * share 1 px of advance, assuming a blank glyph column, but glyphs such as
+     * '0', 'A' and '%' fill it, so "H:100", "5VA" and "94%" touched.)
+     *
+     *   batt  : AlignRight at 127            -> left_batt = 127 - batt_w
+     *   badge : "!5V" (OFF) / "5VA" (Auto), AlignRight at left_batt - 3
+     *   ZZZ   : asleep only, AlignRight 3 px left of the badges, and only if
+     *           title + mid still fit with 3 px gaps (the sprite shows sleep)
+     *   title : AlignLeft at 2               -> left_edge = 2 + title_w
+     *   mid   : centred in [left_edge + 3, right_edge - 3]
+     * If mid does not fit: drop the colons ("F100 H100"), then shorten a long
+     * Adult name (Ping / Seraph / Glitch / Volt / Strat / Orbi), then use
+     * "100/100". Sick / Gen text only shortens the name. */
     char batt[8];
     snprintf(
         batt, sizeof(batt), "%u%%%s", (unsigned)app->batt_pct, app->batt_charging ? "+" : "");
@@ -1064,54 +1070,89 @@ static void draw_main(Canvas* canvas, TamaFL5App* app) {
     const char* badge5 = (app->settings.power5v == TFL5_PWR_OFF)  ? "!5V" :
                          (app->settings.power5v == TFL5_PWR_AUTO) ? "5VA" :
                                                                     NULL;
-    const int v5_w = badge5 ? (int)canvas_string_width(canvas, badge5) : 0;
-    const int zzz_w = (int)canvas_string_width(canvas, "ZZZ");
-    const int mid_w = (int)canvas_string_width(canvas, mid);
-    const bool off5 = badge5 != NULL;
     const bool asleep = pet_asleep(app);
+    const bool is_stats = !p->sick && p->stage != StageEgg;
 
-    /* Left edge (advance) of the leftmost right-hand badge */
-    int badges_left = 126 - batt_w;
-    if(off5) badges_left = badges_left + 1 - v5_w;
-    int with_zzz = asleep ? badges_left + 1 - zzz_w : badges_left;
+    const int left_batt = 127 - batt_w;
+    int right_badges = left_batt; /* left advance edge of the leftmost badge */
+    int x_v5 = 0;
+    if(badge5) {
+        x_v5 = left_batt - 3;
+        right_badges = x_v5 - (int)canvas_string_width(canvas, badge5);
+    }
+    const int zzz_w = (int)canvas_string_width(canvas, "ZZZ");
+    const int right_with_zzz = right_badges - 3 - zzz_w;
+
+    const char* short_title = NULL;
+    if(!app->dead && p->stage >= StageAdult) {
+        switch(p->species) {
+        case SpeciesVoltkit: short_title = "Volt"; break;
+        case SpeciesStrato: short_title = "Strat"; break;
+        case SpeciesPingsprite: short_title = "Ping"; break;
+        case SpeciesOrbi: short_title = "Orbi"; break;
+        case SpeciesC5Seraph: short_title = "Seraph"; break;
+        case SpeciesGlitchling: short_title = "Glitch"; break;
+        default: break;
+        }
+    }
+
+    char mid_c[24]; /* stats without colons */
+    char mid_s[24]; /* stats as hunger/happiness */
+    snprintf(mid_c, sizeof(mid_c), "F%u H%u", (unsigned)p->hunger, (unsigned)p->happiness);
+    snprintf(mid_s, sizeof(mid_s), "%u/%u", (unsigned)p->hunger, (unsigned)p->happiness);
 
     const char* shown = title;
-    #define TFL5_HUD_FITS(t, left) \
-        (2 + (int)canvas_string_width(canvas, (t)) + mid_w <= (left) + 2)
-    bool show_zzz = asleep && TFL5_HUD_FITS(shown, with_zzz);
-    if(!show_zzz && !TFL5_HUD_FITS(shown, badges_left) && p->stage >= StageAdult) {
-        if(p->species == SpeciesPingsprite) shown = "Ping";
-        else if(p->species == SpeciesC5Seraph) shown = "Seraph";
-        else if(p->species == SpeciesGlitchling) shown = "Glitch";
-        show_zzz = asleep && TFL5_HUD_FITS(shown, with_zzz);
+    const char* mid_shown = mid;
+    bool show_zzz = false;
+    int right_edge = right_badges;
+
+    #define TFL5_HUD_AVAIL(t, right) \
+        ((right) - (2 + (int)canvas_string_width(canvas, (t))) - 6)
+    #define TFL5_HUD_FIT(t, m, right) \
+        ((int)canvas_string_width(canvas, (m)) <= TFL5_HUD_AVAIL((t), (right)))
+
+    /* 1) keep ZZZ if the full text fits beside it */
+    if(asleep && (TFL5_HUD_FIT(title, mid, right_with_zzz) ||
+                  (short_title && TFL5_HUD_FIT(short_title, mid, right_with_zzz)))) {
+        show_zzz = true;
+        right_edge = right_with_zzz;
+        if(!TFL5_HUD_FIT(title, mid, right_edge)) shown = short_title;
     }
-    #undef TFL5_HUD_FITS
-    if(show_zzz) badges_left = with_zzz;
+    /* 2) otherwise fit title + mid, compacting step by step */
+    if(!show_zzz && !TFL5_HUD_FIT(title, mid, right_edge)) {
+        bool done = false;
+        if(is_stats && TFL5_HUD_FIT(title, mid_c, right_edge)) {
+            mid_shown = mid_c;
+            done = true;
+        }
+        if(!done && short_title) {
+            shown = short_title;
+            if(TFL5_HUD_FIT(shown, mid, right_edge)) {
+                done = true;
+            } else if(is_stats && TFL5_HUD_FIT(shown, mid_c, right_edge)) {
+                mid_shown = mid_c;
+                done = true;
+            }
+        }
+        if(!done && is_stats) mid_shown = mid_s;
+    }
+    #undef TFL5_HUD_AVAIL
+    #undef TFL5_HUD_FIT
 
     canvas_draw_str(canvas, 2, 8, shown);
-    const int title_right = 2 + (int)canvas_string_width(canvas, shown);
+    const int left_edge = 2 + (int)canvas_string_width(canvas, shown);
 
-    canvas_draw_str_aligned(canvas, 126, 8, AlignRight, AlignBottom, batt);
-    int x = 126 - batt_w;
-    if(off5) {
-        x = x + 1 - v5_w;
-        canvas_draw_str(canvas, x, 8, badge5);
-    }
+    canvas_draw_str_aligned(canvas, 127, 8, AlignRight, AlignBottom, batt);
+    if(badge5) canvas_draw_str_aligned(canvas, x_v5, 8, AlignRight, AlignBottom, badge5);
     if(show_zzz) {
-        x = x + 1 - zzz_w;
-        canvas_draw_str(canvas, x, 8, "ZZZ");
+        canvas_draw_str_aligned(canvas, right_badges - 3, 8, AlignRight, AlignBottom, "ZZZ");
     }
 
-    int mid_x = 50;
-    if(mid_x + mid_w > badges_left + 1) mid_x = badges_left + 1 - mid_w; /* slide left */
-    if(mid_x < title_right - 1) {
-        /* Tight squeeze with a long title: centre the middle in the free gap */
-        int gap_l = title_right - 1;
-        int gap_r = badges_left + 1;
-        mid_x = gap_l + (gap_r - gap_l - mid_w) / 2;
-        if(mid_x < gap_l) mid_x = gap_l;
-    }
-    canvas_draw_str(canvas, mid_x, 8, mid);
+    const int mid_w = (int)canvas_string_width(canvas, mid_shown);
+    const int avail = right_edge - left_edge - 6;
+    int mid_x = left_edge + 3 + (avail - mid_w) / 2;
+    if(mid_x < left_edge + 3) mid_x = left_edge + 3; /* never touch the title */
+    canvas_draw_str(canvas, mid_x, 8, mid_shown);
 
     canvas_draw_line(canvas, 0, 10, 127, 10);
 
